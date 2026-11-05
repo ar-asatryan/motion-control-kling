@@ -1,0 +1,307 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { anySignal } from '../common/async.js';
+import { ProviderError, ValidationError } from '../common/errors.js';
+import { extensionFromUrl, mimeTypeFor, pathExists, writeResponseToFile } from '../common/fs.js';
+import type { PipelineConfig } from '../config/AppConfig.js';
+import type { Job } from '../domain/job/Job.js';
+import { MediaProcessor } from '../media/MediaProcessor.js';
+import { KlingClient } from '../providers/kling/KlingClient.js';
+import type { CharacterRepository } from '../repositories/repositories.js';
+import type { AssetStorage } from '../storage/AssetStorage.js';
+import { PipelineStep, type StepContext } from './PipelineStep.js';
+
+/** Presigned URLs must stay valid long enough for Kling to fetch them. */
+const URL_SAFETY_MARGIN_MS = 30 * 60_000;
+
+/** 1. Resolve the character and conform its image to Kling's appearance-image rules. */
+export class PrepareCharacterStep extends PipelineStep {
+  readonly stage = 'preparing_character' as const;
+
+  constructor(
+    private readonly characters: CharacterRepository,
+    private readonly media: MediaProcessor,
+  ) {
+    super();
+  }
+
+  async isComplete(job: Job): Promise<boolean> {
+    const file = job.artifacts.characterImagePath;
+    return Boolean(file && (await pathExists(file)));
+  }
+
+  async execute({ job, workspace, signal, checkpoint }: StepContext): Promise<void> {
+    const character = this.characters.get(job.input.characterId);
+    if (!character.isReady || !character.imagePath) {
+      throw new ValidationError(`Character "${character.name}" is not ready yet (status: ${character.status})`);
+    }
+    const normalized = await this.media.normalizeCharacterImage(character.imagePath, workspace.workDir, signal);
+    normalized.adjustments.forEach((a) => job.log('info', `Character image: ${a}`));
+    job.setArtifacts({ characterImagePath: normalized.path });
+    job.reportProgress(1);
+    await checkpoint();
+  }
+}
+
+/** 2. Validate the motion reference video and conform it to Kling's limits. */
+export class PrepareVideoStep extends PipelineStep {
+  readonly stage = 'preparing_video' as const;
+
+  constructor(private readonly media: MediaProcessor) {
+    super();
+  }
+
+  async isComplete(job: Job): Promise<boolean> {
+    const { motionVideoPath, motionVideoUrl } = job.artifacts;
+    if (job.input.video.kind === 'url' && motionVideoUrl && !motionVideoPath) return true;
+    return Boolean(motionVideoPath && (await pathExists(motionVideoPath)));
+  }
+
+  async execute({ job, workspace, signal, checkpoint }: StepContext): Promise<void> {
+    const source = job.input.video;
+    let localSource: string;
+
+    if (source.kind === 'url') {
+      job.reportProgress(0.1, 'Inspecting remote video');
+      await checkpoint();
+      const info = await this.media.inspectVideo(source.url, signal);
+      MediaProcessor.assertVideoUsable(info);
+      job.setArtifacts({ sourceVideoInfo: info });
+      if (MediaProcessor.isVideoCompliant(info, job.input.orientation)) {
+        job.log('info', 'Remote video already meets Kling requirements — passing URL through');
+        job.setArtifacts({ motionVideoUrl: source.url, motionVideoInfo: info });
+        job.reportProgress(1);
+        await checkpoint();
+        return;
+      }
+      job.reportProgress(0.3, 'Downloading remote video for conversion');
+      await checkpoint();
+      localSource = path.join(workspace.inputsDir, `source${extensionFromUrl(source.url, '.mp4')}`);
+      const res = await fetch(source.url, { signal });
+      if (!res.ok || !res.body) throw new ValidationError(`Could not download the video URL (HTTP ${res.status})`);
+      await writeResponseToFile(res.body, localSource, signal);
+    } else {
+      localSource = source.path;
+      job.setArtifacts({ sourceVideoInfo: await this.media.inspectVideo(localSource, signal) });
+    }
+
+    job.reportProgress(0.5, 'Conforming video to Kling limits');
+    await checkpoint();
+    const normalized = await this.media.normalizeVideo(localSource, workspace.workDir, job.input.orientation, signal);
+    normalized.adjustments.forEach((a) => job.log('info', `Motion video: ${a}`));
+    job.setArtifacts({ motionVideoPath: normalized.path, motionVideoInfo: normalized.info });
+    job.reportProgress(1);
+    await checkpoint();
+  }
+}
+
+/** 3. Publish local media at URLs Kling can fetch. */
+export class UploadAssetsStep extends PipelineStep {
+  readonly stage = 'uploading_assets' as const;
+
+  constructor(private readonly storage: AssetStorage) {
+    super();
+  }
+
+  async isComplete(job: Job): Promise<boolean> {
+    const a = job.artifacts;
+    return Boolean(a.characterImageRef && a.motionVideoUrl && !UploadAssetsStep.isExpiring(a.motionVideoUrlExpiresAt));
+  }
+
+  async execute({ job, signal, checkpoint }: StepContext): Promise<void> {
+    const a = job.artifacts;
+    const prefix = `${job.id}/a${job.attempt}`;
+    const remoteKeys = [...(a.remoteKeys ?? [])];
+
+    if (!a.motionVideoUrl || UploadAssetsStep.isExpiring(a.motionVideoUrlExpiresAt)) {
+      if (!a.motionVideoPath) throw new ValidationError('No prepared motion video to upload');
+      job.reportProgress(0.1, 'Uploading motion video');
+      await checkpoint();
+      const asset = await this.storage.upload(a.motionVideoPath, `${prefix}/${path.basename(a.motionVideoPath)}`, mimeTypeFor(a.motionVideoPath), signal);
+      remoteKeys.push(asset.key);
+      job.setArtifacts({ motionVideoUrl: asset.url, motionVideoUrlExpiresAt: asset.expiresAt, remoteKeys });
+    }
+
+    if (!a.characterImagePath) throw new ValidationError('No prepared character image');
+    if (this.storage.isConfigured) {
+      job.reportProgress(0.7, 'Uploading character image');
+      await checkpoint();
+      const asset = await this.storage.upload(a.characterImagePath, `${prefix}/character.jpg`, 'image/jpeg', signal);
+      remoteKeys.push(asset.key);
+      job.setArtifacts({ characterImageRef: asset.url, remoteKeys });
+    } else {
+      job.log('info', 'Storage not configured — character image will be sent inline (base64)');
+      job.setArtifacts({ characterImageRef: 'base64' });
+    }
+    job.reportProgress(1);
+    await checkpoint();
+  }
+
+  private static isExpiring(expiresAt?: number): boolean {
+    return expiresAt !== undefined && expiresAt - Date.now() < URL_SAFETY_MARGIN_MS;
+  }
+}
+
+/** 4. Create the Kling Motion Control task (idempotent via external task id). */
+export class SubmitTaskStep extends PipelineStep {
+  readonly stage = 'submitting' as const;
+
+  constructor(private readonly kling: KlingClient) {
+    super();
+  }
+
+  async isComplete(job: Job): Promise<boolean> {
+    return Boolean(job.artifacts.klingTaskId);
+  }
+
+  async execute({ job, signal, checkpoint, logger }: StepContext): Promise<void> {
+    const externalId = job.externalTaskId;
+
+    // If a previous run crashed after Kling accepted the task, adopt it instead of paying twice.
+    const existing = await this.kling.findByExternalId(externalId, signal);
+    if (existing && existing.status !== 'failed') {
+      logger.info('Adopting existing Kling task', { taskId: existing.id });
+      job.log('info', `Resumed existing Kling task ${existing.id}`);
+      job.setArtifacts({ klingTaskId: existing.id, klingExternalId: externalId });
+      await checkpoint();
+      return;
+    }
+
+    const { characterImageRef, characterImagePath, motionVideoUrl } = job.artifacts;
+    if (!characterImageRef || !motionVideoUrl || !characterImagePath) throw new ValidationError('Assets are not uploaded');
+    const image = characterImageRef === 'base64' ? (await readFile(characterImagePath)).toString('base64') : characterImageRef;
+
+    const task = await this.kling.createMotionControlTask(
+      {
+        image,
+        videoUrl: motionVideoUrl,
+        prompt: job.input.prompt,
+        orientation: job.input.orientation,
+        resolution: job.input.resolution,
+        audio: job.input.audio,
+        externalTaskId: externalId,
+      },
+      signal,
+    );
+    job.log('info', `Kling task ${task.id} submitted`);
+    job.setArtifacts({ klingTaskId: task.id, klingExternalId: externalId });
+    job.reportProgress(1);
+    await checkpoint();
+  }
+}
+
+/** 5. Wait for Kling to render the video. */
+export class AwaitGenerationStep extends PipelineStep {
+  readonly stage = 'generating' as const;
+
+  constructor(
+    private readonly kling: KlingClient,
+    private readonly config: () => PipelineConfig,
+  ) {
+    super();
+  }
+
+  async isComplete(job: Job): Promise<boolean> {
+    return Boolean(job.artifacts.resultUrl);
+  }
+
+  async execute({ job, signal, checkpoint }: StepContext): Promise<void> {
+    const taskId = job.artifacts.klingTaskId;
+    if (!taskId) throw new ValidationError('No Kling task to wait for');
+    const duration = job.artifacts.motionVideoInfo?.durationSec ?? 10;
+    // Typical render time grows with clip length; used only to shape the progress curve.
+    const expectedMs = (90 + duration * 25) * 1_000;
+    const { pollIntervalMs, generationTimeoutMs } = this.config();
+
+    const task = await this.kling.waitForTask(taskId, {
+      intervalMs: pollIntervalMs,
+      timeoutMs: generationTimeoutMs,
+      signal,
+      onPoll: async (t, elapsed) => {
+        const fraction = 1 - Math.exp(-elapsed / expectedMs);
+        job.reportProgress(Math.min(0.97, fraction), `Kling ${t.status} · ${formatElapsed(elapsed)}`);
+        await checkpoint({ throttle: true });
+      },
+    });
+
+    const output = KlingClient.videoOutput(task);
+    job.setArtifacts({ resultUrl: output.url });
+    job.log('info', `Kling finished${output.duration ? ` (${output.duration}s of video)` : ''}`);
+    job.reportProgress(1);
+    await checkpoint();
+  }
+}
+
+/** 6. Download the result before Kling's 30-day retention expires. */
+export class DownloadResultStep extends PipelineStep {
+  readonly stage = 'downloading' as const;
+
+  async isComplete(job: Job): Promise<boolean> {
+    const file = job.artifacts.outputPath;
+    return Boolean(file && (await pathExists(file)));
+  }
+
+  async execute({ job, workspace, signal, checkpoint }: StepContext): Promise<void> {
+    const url = job.artifacts.resultUrl;
+    if (!url) throw new ValidationError('No result URL to download');
+    const response = await fetch(url, { signal: anySignal(signal, AbortSignal.timeout(15 * 60_000)) });
+    if (!response.ok || !response.body) {
+      throw new ProviderError('kling', `Downloading the result failed (HTTP ${response.status})`, { status: response.status });
+    }
+    const total = Number(response.headers.get('content-length') ?? 0);
+    let received = 0;
+    const counter = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        received += chunk.byteLength;
+        if (total) {
+          job.reportProgress(received / total, `Downloading ${(received / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`);
+          void checkpoint({ throttle: true });
+        }
+        controller.enqueue(chunk);
+      },
+    });
+    await writeResponseToFile(response.body.pipeThrough(counter), workspace.outputVideo, signal);
+    job.setArtifacts({ outputPath: workspace.outputVideo });
+    job.reportProgress(1);
+    await checkpoint();
+  }
+}
+
+/** 7. Inspect the output, render a poster frame and clean up temporary remote files. */
+export class FinalizeStep extends PipelineStep {
+  readonly stage = 'finalizing' as const;
+
+  constructor(
+    private readonly media: MediaProcessor,
+    private readonly storage: AssetStorage,
+  ) {
+    super();
+  }
+
+  async isComplete(job: Job): Promise<boolean> {
+    const poster = job.artifacts.posterPath;
+    return Boolean(job.artifacts.outputInfo && poster && (await pathExists(poster)));
+  }
+
+  async execute({ job, workspace, signal, checkpoint, logger }: StepContext): Promise<void> {
+    const output = job.artifacts.outputPath;
+    if (!output) throw new ValidationError('No output video');
+    const info = await this.media.inspectVideo(output, signal);
+    await this.media.extractPoster(output, workspace.poster, signal);
+    job.setArtifacts({ outputInfo: info, posterPath: workspace.poster });
+
+    const keys = job.artifacts.remoteKeys ?? [];
+    if (keys.length) {
+      await Promise.all(keys.map((k) => this.storage.remove(k)));
+      logger.debug('Removed temporary remote assets', { count: keys.length });
+      job.setArtifacts({ remoteKeys: [] });
+    }
+    job.reportProgress(1);
+    await checkpoint();
+  }
+}
+
+function formatElapsed(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  return s >= 60 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` : `${s}s`;
+}

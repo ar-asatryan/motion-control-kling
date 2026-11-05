@@ -1,0 +1,109 @@
+# Motion Control Studio
+
+Replace the performer in any video with your own character.
+**Input:** a motion reference video + a character. **Output:** the same performance, played by your character.
+
+- **Kling Motion Control 3.0** transfers the motion.
+- **Meshy AI** designs characters from text, or restyles an existing reference image.
+- Runs as a **desktop app** (Electron) and as a **web app**. Both share one engine, one API and one UI.
+
+---
+
+## Quick start
+
+Prerequisites: Node ≥ 22 and ffmpeg (`brew install ffmpeg`).
+
+```bash
+npm install
+cp .env.example .env        # optional: you can also enter keys in Settings
+```
+
+| Goal | Command | Then |
+| --- | --- | --- |
+| **Desktop app** | `npm run desktop` | A native window opens |
+| **Web app** | `npm run web` | Open http://127.0.0.1:8787 |
+| **Development** (hot reload) | `npm run dev` | Open http://localhost:5173 |
+
+In the app, open **Settings** and add:
+1. **Kling API key**. Required.
+2. **Meshy API key**. Optional; needed only for AI character design.
+3. **S3-compatible storage**. Required for *uploaded* videos, because Kling only fetches the motion video by URL. Cloudflare R2, AWS S3, MinIO and Backblaze B2 all work. Without storage you can still submit a public video **URL**.
+
+---
+
+## Architecture
+
+```
+┌───────────── apps/desktop (Electron) ─────────────┐     ┌──── browser ────┐
+│ DesktopApplication ─ hardened BrowserWindow + IPC │     │                 │
+│        │ in-process                               │     │  apps/web       │
+│        ▼                                          │     │  (React UI)     │
+│  apps/server  ApiServer (Fastify: REST + SSE)  ◄──┼─────┤                 │
+│        │                                          │     └─────────────────┘
+│        ▼                                          │
+│  packages/core  MotionControlApp (composition root)
+│    ├─ JobService / CharacterService   (use cases)
+│    ├─ JobScheduler          (bounded concurrency, cancel, graceful shutdown)
+│    ├─ MotionControlPipeline (ordered, resumable PipelineSteps)
+│    ├─ Job / Character       (aggregates with an explicit state machine)
+│    ├─ KlingClient / MeshyClient ◄─ HttpClient (auth, retries, timeouts)
+│    ├─ MediaProcessor / FFmpegToolchain (probe + conform media to Kling limits)
+│    ├─ S3AssetStorage        (implements AssetStorage)
+│    └─ JobRepository / CharacterRepository ◄─ JsonFileRepository (atomic writes)
+└───────────────────────────────────────────────────┘
+```
+
+### Job lifecycle (state machine)
+
+```
+queued → preparing_character → preparing_video → uploading_assets → submitting
+       → generating → downloading → finalizing → succeeded
+any active stage → failed | cancelled        failed | cancelled → queued (retry)
+```
+
+| Stage | What happens | Checkpoint |
+| --- | --- | --- |
+| `preparing_character` | Image rescaled to at least 300 px, padded into the 1:2.5–2.5:1 aspect range, alpha flattened, exported as JPEG | `characterImagePath` |
+| `preparing_video` | Probe; enforce the 3 s minimum; trim to 10 s / 30 s depending on orientation; scale into 340–3850 px; H.264 MP4 under 100 MB. Compliant URLs pass through untouched | `motionVideoPath` / `motionVideoUrl` |
+| `uploading_assets` | Upload to the bucket and presign. The image goes inline as base64 when no storage is configured | `motionVideoUrl`, `characterImageRef` |
+| `submitting` | `POST /motion-control/kling-3.0` with an idempotent `external_task_id` | `klingTaskId` |
+| `generating` | Poll `GET /tasks` and show progress | `resultUrl` |
+| `downloading` | Stream the result to disk (Kling keeps results for only 30 days) | `outputPath` |
+| `finalizing` | Probe the output, extract a poster frame, delete temporary bucket objects | `outputInfo`, `posterPath` |
+
+**Resumability.** Every stage is idempotent and checkpointed to disk. If the app quits or crashes mid-job, the job resumes on next launch from the stage it was in. It never re-submits a task Kling already accepted, so you never pay twice.
+
+### Data layout
+
+```
+<data dir>/
+  settings.json                 # keys entered in Settings (override .env)
+  characters/<id>/character.json, original.png | meshy.png
+  jobs/<id>/job.json
+           inputs/source.*      # your upload
+           work/motion.mp4, character.jpg   # Kling-conformant media
+           output/result.mp4, poster.jpg
+```
+
+Desktop data dir: `~/Library/Application Support/Motion Control Studio/data`. Web: `./.data`.
+
+### REST API
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| `GET` | `/api/jobs`, `/api/jobs/:id` | |
+| `POST` | `/api/jobs` | multipart (`video` file) or JSON (`videoUrl`), plus `characterId`, `prompt`, `orientation` (`video`/`image`), `resolution` (`720p`/`1080p`), `audio` (`original`/`off`) |
+| `POST` | `/api/jobs/:id/cancel`, `/api/jobs/:id/retry` | |
+| `DELETE` | `/api/jobs/:id` | finished jobs only |
+| `GET` | `/api/jobs/:id/media/:asset` | `source`, `motion`, `character`, `output`, `poster`; supports range requests; add `?download=1` to download |
+| `GET`/`POST` | `/api/characters`, `/api/characters/upload`, `/api/characters/generate` | |
+| `PATCH`/`DELETE` | `/api/characters/:id` | |
+| `GET`/`PUT` | `/api/settings` | secrets are write-only and never returned |
+| `GET` | `/api/diagnostics`, `/api/health` | |
+| `GET` | `/api/events` | Server-Sent Events: `job.updated`, `character.updated`, … |
+
+## Tips for good results (from Kling's guidance)
+
+- **Motion video:** one person, whole body (or upper body) visible, a single continuous shot with no cuts or camera moves, and moderate speed.
+- **Character:** head and body clearly visible, not upside down or lying flat, and proportions that match the video. Don't drive a half-body image with full-body motion.
+- **Orientation:** *Match video* allows clips up to 30 s. *Match image* keeps the image's facing direction but limits clips to 10 s. If the output looks distorted, try the other one.

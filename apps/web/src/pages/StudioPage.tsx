@@ -1,0 +1,209 @@
+import { useEffect, useMemo, useState } from 'react';
+import { api, type CreateJobForm } from '../api/ApiClient';
+import { CharacterTile } from '../components/CharacterPicker';
+import { GenerateCharacterForm } from '../components/GenerateCharacterForm';
+import { Card, DropZone, Field, Icon, ProgressBar, Segmented } from '../components/ui';
+import { bytes } from '../format';
+import { store, useAppStore } from '../state/AppStore';
+import { navigate } from '../state/router';
+
+const MAX_SECONDS = { image: 10, video: 30 } as const;
+
+type VideoMode = 'file' | 'url';
+type CharacterMode = 'library' | 'upload' | 'generate';
+
+export function StudioPage() {
+  const characters = useAppStore((s) => s.characters);
+  const settings = useAppStore((s) => s.settings);
+
+  const [videoMode, setVideoMode] = useState<VideoMode>('file');
+  const [videoFile, setVideoFile] = useState<File>();
+  const [videoUrl, setVideoUrl] = useState('');
+  const [videoDuration, setVideoDuration] = useState<number>();
+  const [characterMode, setCharacterMode] = useState<CharacterMode>('library');
+  const [characterId, setCharacterId] = useState<string>();
+  const [prompt, setPrompt] = useState('');
+  const [orientation, setOrientation] = useState<CreateJobForm['orientation']>('video');
+  const [resolution, setResolution] = useState<CreateJobForm['resolution']>('1080p');
+  const [audio, setAudio] = useState<CreateJobForm['audio']>('original');
+  const [uploadProgress, setUploadProgress] = useState<number>();
+  const [uploadingCharacter, setUploadingCharacter] = useState(false);
+
+  const previewUrl = useMemo(() => (videoFile ? URL.createObjectURL(videoFile) : videoMode === 'url' && /^https?:\/\//.test(videoUrl) ? videoUrl : undefined), [videoFile, videoUrl, videoMode]);
+  useEffect(() => () => (videoFile && previewUrl ? URL.revokeObjectURL(previewUrl) : undefined), [videoFile, previewUrl]);
+
+  const selected = characters.find((c) => c.id === characterId);
+  const hasVideo = videoMode === 'file' ? Boolean(videoFile) : /^https?:\/\/.+/.test(videoUrl);
+  const klingReady = settings?.kling.apiKey.isSet ?? false;
+  const storageReady = settings?.storage.isConfigured ?? false;
+  const needsStorage = videoMode === 'file' && !storageReady;
+  const canSubmit = hasVideo && selected?.status === 'ready' && klingReady && !needsStorage && uploadProgress === undefined;
+
+  const trimmedWarning = videoDuration !== undefined && videoDuration > MAX_SECONDS[orientation];
+  const tooShort = videoDuration !== undefined && videoDuration < 3;
+
+  const uploadCharacter = async (file: File) => {
+    setUploadingCharacter(true);
+    try {
+      const character = await api.uploadCharacter(file.name.replace(/\.[^.]+$/, ''), file);
+      store.upsert('characters', character);
+      setCharacterId(character.id);
+      setCharacterMode('library');
+      store.toast('success', `Character “${character.name}” added`);
+    } catch (error) {
+      store.toast('error', (error as Error).message);
+    } finally {
+      setUploadingCharacter(false);
+    }
+  };
+
+  const submit = async () => {
+    if (!canSubmit || !characterId) return;
+    setUploadProgress(0);
+    try {
+      const job = await api.createJob(
+        {
+          characterId,
+          video: videoMode === 'file' ? videoFile : undefined,
+          videoUrl: videoMode === 'url' ? videoUrl.trim() : undefined,
+          prompt: prompt.trim() || undefined,
+          orientation,
+          resolution,
+          audio,
+        },
+        setUploadProgress,
+      );
+      store.upsert('jobs', job);
+      store.toast('success', 'Job started');
+      navigate({ name: 'job', id: job.id });
+    } catch (error) {
+      store.toast('error', (error as Error).message);
+    } finally {
+      setUploadProgress(undefined);
+    }
+  };
+
+  return (
+    <div className="page">
+      <header className="page__header">
+        <div>
+          <h1>New motion transfer</h1>
+          <p className="muted">Replace the performer in a video with your character — Kling Motion Control keeps every move.</p>
+        </div>
+      </header>
+
+      {settings && (!klingReady || needsStorage) && (
+        <div className="banner">
+          {!klingReady && <p>Kling API key is missing — add it in <a href="#/settings">Settings</a>.</p>}
+          {needsStorage && <p>Local video uploads need S3-compatible storage (Kling fetches the video by URL). Configure it in <a href="#/settings">Settings</a>, or use a video URL.</p>}
+        </div>
+      )}
+
+      <div className="studio">
+        <div className="studio__main">
+          <Card step={1} title="Motion reference video" subtitle="One person, full body visible, single continuous shot, 3–30 s." actions={
+            <Segmented<VideoMode> value={videoMode} onChange={(m) => { setVideoMode(m); setVideoDuration(undefined); }} options={[{ value: 'file', label: 'Upload' }, { value: 'url', label: 'URL' }]} />
+          }>
+            {videoMode === 'file' ? (
+              videoFile ? (
+                <div className="file-chip">
+                  {Icon.film}
+                  <div>
+                    <strong>{videoFile.name}</strong>
+                    <span className="muted"> · {bytes(videoFile.size)}{videoDuration ? ` · ${videoDuration.toFixed(1)} s` : ''}</span>
+                  </div>
+                  <button className="btn btn--ghost btn--sm" onClick={() => { setVideoFile(undefined); setVideoDuration(undefined); }}>Change</button>
+                </div>
+              ) : (
+                <DropZone accept="video/*,.mkv,.mov,.mp4,.webm" onFile={setVideoFile}>
+                  <div className="dropzone__icon">{Icon.upload}</div>
+                  <strong>Drop a video or click to browse</strong>
+                  <span className="muted">MP4, MOV, MKV, WebM — auto-converted, trimmed and resized to Kling’s limits</span>
+                </DropZone>
+              )
+            ) : (
+              <Field label="Public video URL" hint="If it already meets Kling’s limits it is passed through directly; otherwise it is downloaded and converted (requires storage).">
+                <input type="url" value={videoUrl} onChange={(e) => setVideoUrl(e.target.value)} placeholder="https://…/dance.mp4" />
+              </Field>
+            )}
+            {previewUrl && (
+              <video className="preview" src={previewUrl} controls muted playsInline onLoadedMetadata={(e) => setVideoDuration(e.currentTarget.duration)} />
+            )}
+            {tooShort && <p className="warn">This clip is shorter than 3 s — Kling needs at least 3 s of continuous motion.</p>}
+            {trimmedWarning && !tooShort && (
+              <p className="warn">
+                Clip is {videoDuration!.toFixed(1)} s; with “{orientation === 'image' ? 'Match image' : 'Match video'}” orientation the limit is {MAX_SECONDS[orientation]} s, so it will be trimmed.
+              </p>
+            )}
+          </Card>
+
+          <Card step={2} title="Character" subtitle="Who should perform the motion. Proportions should match the performer (full body ↔ full body)." actions={
+            <Segmented<CharacterMode> value={characterMode} onChange={setCharacterMode} options={[{ value: 'library', label: 'Library' }, { value: 'upload', label: 'Upload' }, { value: 'generate', label: 'Meshy AI' }]} />
+          }>
+            {characterMode === 'library' && (
+              characters.length ? (
+                <div className="tiles">
+                  {characters.map((c) => (
+                    <CharacterTile key={c.id} character={c} selected={c.id === characterId} onSelect={() => setCharacterId(c.id)} />
+                  ))}
+                </div>
+              ) : (
+                <p className="muted">No characters yet — upload an image or design one with Meshy.</p>
+              )
+            )}
+            {characterMode === 'upload' && (
+              <DropZone accept="image/png,image/jpeg,image/webp" onFile={uploadCharacter}>
+                <div className="dropzone__icon">{Icon.characters}</div>
+                <strong>{uploadingCharacter ? 'Uploading…' : 'Drop a character image'}</strong>
+                <span className="muted">JPG, PNG or WebP · head and body clearly visible · auto-padded to Kling’s aspect limits</span>
+              </DropZone>
+            )}
+            {characterMode === 'generate' && (
+              <GenerateCharacterForm onCreated={(c) => { setCharacterId(c.id); setCharacterMode('library'); }} />
+            )}
+          </Card>
+
+          <Card step={3} title="Generation settings">
+            <div className="grid-2">
+              <Field label="Character orientation" hint={orientation === 'video' ? 'Follows the performer’s facing direction · up to 30 s' : 'Keeps the facing direction of your image · up to 10 s'}>
+                <Segmented value={orientation} onChange={setOrientation} options={[{ value: 'video', label: 'Match video' }, { value: 'image', label: 'Match image' }]} />
+              </Field>
+              <Field label="Resolution">
+                <Segmented value={resolution} onChange={setResolution} options={[{ value: '1080p', label: '1080p' }, { value: '720p', label: '720p' }]} />
+              </Field>
+              <Field label="Audio">
+                <Segmented value={audio} onChange={setAudio} options={[{ value: 'original', label: 'Keep original' }, { value: 'off', label: 'Mute' }]} />
+              </Field>
+            </div>
+            <Field label="Prompt (optional)" hint={`${prompt.length}/2500 · describe outfit, scene or style details`}>
+              <textarea value={prompt} onChange={(e) => setPrompt(e.target.value.slice(0, 2500))} rows={2} placeholder="The character wears a flowing red cape; sunset rooftop background" />
+            </Field>
+          </Card>
+        </div>
+
+        <aside className="studio__summary">
+          <Card title="Summary">
+            <dl className="summary">
+              <dt>Video</dt>
+              <dd>{videoMode === 'file' ? (videoFile?.name ?? '—') : videoUrl || '—'}</dd>
+              <dt>Character</dt>
+              <dd>{selected?.name ?? '—'}</dd>
+              <dt>Output</dt>
+              <dd>{resolution} · {audio === 'original' ? 'with audio' : 'muted'}</dd>
+            </dl>
+            {selected?.status === 'ready' && <img className="summary__image" src={api.characterImageUrl(selected)} alt="" />}
+            {uploadProgress !== undefined && (
+              <div className="stack-sm">
+                <span className="muted">Uploading {Math.round(uploadProgress * 100)}%</span>
+                <ProgressBar value={uploadProgress * 100} />
+              </div>
+            )}
+            <button className="btn btn--primary btn--block btn--lg" disabled={!canSubmit} onClick={submit}>
+              {Icon.sparkle} Generate video
+            </button>
+          </Card>
+        </aside>
+      </div>
+    </div>
+  );
+}

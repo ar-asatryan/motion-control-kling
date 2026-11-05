@@ -1,0 +1,127 @@
+import { useSyncExternalStore } from 'react';
+import type { AppEventMap, CharacterSnapshot, JobSnapshot, PublicSettings } from '@vmc/core';
+import { api, type ApiClient } from '../api/ApiClient';
+
+export type ConnectionState = 'connecting' | 'online' | 'offline';
+
+export interface Toast {
+  id: number;
+  kind: 'info' | 'success' | 'error';
+  message: string;
+}
+
+export interface AppState {
+  connection: ConnectionState;
+  loaded: boolean;
+  jobs: JobSnapshot[];
+  characters: CharacterSnapshot[];
+  settings: PublicSettings | null;
+  toasts: Toast[];
+}
+
+type Listener = () => void;
+
+/**
+ * Single source of truth for the UI. Hydrates from REST, then stays live via
+ * Server-Sent Events; React components subscribe with `useAppStore`.
+ */
+export class AppStore {
+  private state: AppState = {
+    connection: 'connecting',
+    loaded: false,
+    jobs: [],
+    characters: [],
+    settings: null,
+    toasts: [],
+  };
+  private readonly listeners = new Set<Listener>();
+  private source?: EventSource;
+  private toastSeq = 0;
+
+  constructor(private readonly client: ApiClient) {}
+
+  getState = (): AppState => this.state;
+
+  subscribe = (listener: Listener): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  /** Opens the event stream; every (re)connect triggers a full resync. */
+  connect(): void {
+    if (this.source) return;
+    const source = new EventSource(this.client.eventsUrl());
+    this.source = source;
+    source.addEventListener('ready', () => {
+      this.set({ connection: 'online' });
+      void this.refresh();
+    });
+    source.onerror = () => this.set({ connection: source.readyState === EventSource.CLOSED ? 'offline' : 'connecting' });
+
+    this.on(source, 'job.updated', (job) => this.upsert('jobs', job));
+    this.on(source, 'job.deleted', ({ id }) => this.set({ jobs: this.state.jobs.filter((j) => j.id !== id) }));
+    this.on(source, 'character.updated', (c) => this.upsert('characters', c));
+    this.on(source, 'character.deleted', ({ id }) => this.set({ characters: this.state.characters.filter((c) => c.id !== id) }));
+    this.on(source, 'settings.updated', (settings) => this.set({ settings }));
+  }
+
+  async refresh(): Promise<void> {
+    try {
+      const [jobs, characters, settings] = await Promise.all([
+        this.client.listJobs(),
+        this.client.listCharacters(),
+        this.client.getSettings(),
+      ]);
+      this.set({ jobs, characters, settings, loaded: true });
+    } catch (error) {
+      this.toast('error', `Could not load data: ${(error as Error).message}`);
+    }
+  }
+
+  upsert<K extends 'jobs' | 'characters'>(key: K, item: AppState[K][number]): void {
+    const list = this.state[key] as Array<{ id: string; updatedAt: number; createdAt: number }>;
+    const index = list.findIndex((x) => x.id === item.id);
+    let next: typeof list;
+    if (index === -1) {
+      next = [item, ...list].sort((a, b) => b.createdAt - a.createdAt);
+    } else {
+      if (list[index]!.updatedAt > item.updatedAt) return; // stale event
+      next = list.slice();
+      next[index] = item;
+    }
+    this.set({ [key]: next } as Partial<AppState>);
+  }
+
+  remove(key: 'jobs' | 'characters', id: string): void {
+    this.set({ [key]: (this.state[key] as Array<{ id: string }>).filter((x) => x.id !== id) } as Partial<AppState>);
+  }
+
+  setSettings(settings: PublicSettings): void {
+    this.set({ settings });
+  }
+
+  toast(kind: Toast['kind'], message: string): void {
+    const id = ++this.toastSeq;
+    this.set({ toasts: [...this.state.toasts, { id, kind, message }] });
+    setTimeout(() => this.dismissToast(id), kind === 'error' ? 8_000 : 4_000);
+  }
+
+  dismissToast(id: number): void {
+    this.set({ toasts: this.state.toasts.filter((t) => t.id !== id) });
+  }
+
+  private on<K extends keyof AppEventMap>(source: EventSource, event: K, handler: (payload: AppEventMap[K]) => void): void {
+    source.addEventListener(event, (e) => handler(JSON.parse((e as MessageEvent<string>).data) as AppEventMap[K]));
+  }
+
+  private set(patch: Partial<AppState>): void {
+    this.state = { ...this.state, ...patch };
+    this.listeners.forEach((l) => l());
+  }
+}
+
+export const store = new AppStore(api);
+
+export function useAppStore<T>(selector: (state: AppState) => T): T {
+  return useSyncExternalStore(store.subscribe, () => selector(store.getState()));
+}

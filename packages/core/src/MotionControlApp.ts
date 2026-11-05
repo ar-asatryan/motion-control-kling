@@ -1,0 +1,170 @@
+import path from 'node:path';
+import { ConsoleLogger, type Logger } from './common/Logger.js';
+import { ensureDir } from './common/fs.js';
+import type { AppConfig } from './config/AppConfig.js';
+import { ConfigManager } from './config/ConfigManager.js';
+import { FFmpegToolchain } from './media/FFmpegToolchain.js';
+import { MediaProcessor } from './media/MediaProcessor.js';
+import { MotionControlPipeline } from './pipeline/MotionControlPipeline.js';
+import {
+  AwaitGenerationStep,
+  DownloadResultStep,
+  FinalizeStep,
+  PrepareCharacterStep,
+  PrepareVideoStep,
+  SubmitTaskStep,
+  UploadAssetsStep,
+} from './pipeline/steps.js';
+import { KlingClient } from './providers/kling/KlingClient.js';
+import { MeshyClient } from './providers/meshy/MeshyClient.js';
+import { CharacterRepository, JobRepository } from './repositories/repositories.js';
+import { CharacterService } from './services/CharacterService.js';
+import { AppEventBus } from './services/events.js';
+import { JobScheduler } from './services/JobScheduler.js';
+import { JobService } from './services/JobService.js';
+import { S3AssetStorage } from './storage/S3AssetStorage.js';
+
+export interface DiagnosticCheck {
+  ok: boolean;
+  detail: string;
+}
+
+export interface Diagnostics {
+  ffmpeg: DiagnosticCheck;
+  kling: DiagnosticCheck;
+  meshy: DiagnosticCheck;
+  storage: DiagnosticCheck;
+  scheduler: { running: number; queued: number };
+}
+
+export interface CreateAppOptions {
+  dataDir?: string;
+  env?: NodeJS.ProcessEnv;
+  logger?: Logger;
+}
+
+/**
+ * Composition root. Wires every collaborator together once and exposes the
+ * application services consumed by the transports (HTTP API, Electron).
+ */
+export class MotionControlApp {
+  readonly events = new AppEventBus();
+  readonly jobs: JobService;
+  readonly characters: CharacterService;
+  readonly uploadsDir: string;
+
+  private readonly scheduler: JobScheduler;
+  private readonly storage: S3AssetStorage;
+  private readonly ffmpeg: FFmpegToolchain;
+  private readonly kling: KlingClient;
+  private readonly meshy: MeshyClient;
+  private started = false;
+
+  private constructor(
+    readonly config: ConfigManager,
+    readonly logger: Logger,
+    private readonly jobRepo: JobRepository,
+    private readonly characterRepo: CharacterRepository,
+  ) {
+    const cfg = (): AppConfig => config.get();
+    this.uploadsDir = path.join(cfg().dataDir, 'uploads');
+
+    this.ffmpeg = new FFmpegToolchain(() => cfg().media, logger);
+    const media = new MediaProcessor(this.ffmpeg, () => cfg().media, logger);
+    this.kling = new KlingClient(() => cfg().kling, logger);
+    this.meshy = new MeshyClient(() => cfg().meshy, logger);
+    this.storage = new S3AssetStorage(() => cfg().storage, logger);
+
+    const pipeline = new MotionControlPipeline([
+      new PrepareCharacterStep(characterRepo, media),
+      new PrepareVideoStep(media),
+      new UploadAssetsStep(this.storage),
+      new SubmitTaskStep(this.kling),
+      new AwaitGenerationStep(this.kling, () => cfg().pipeline),
+      new DownloadResultStep(),
+      new FinalizeStep(media, this.storage),
+    ]);
+
+    this.scheduler = new JobScheduler(jobRepo, pipeline, this.events, () => cfg().pipeline.maxConcurrentJobs, logger);
+    this.jobs = new JobService(jobRepo, characterRepo, this.scheduler, this.events, logger.child({ scope: 'jobs' }));
+    this.characters = new CharacterService(characterRepo, jobRepo, this.meshy, media, this.events, logger.child({ scope: 'characters' }));
+
+    config.on('changed', () => {
+      this.events.emit('settings.updated', config.toPublic());
+      this.scheduler.pump();
+    });
+  }
+
+  static async create(options: CreateAppOptions = {}): Promise<MotionControlApp> {
+    const config = await ConfigManager.load({ env: options.env, dataDir: options.dataDir });
+    const dataDir = await ensureDir(config.get().dataDir);
+    const logger = options.logger ?? new ConsoleLogger(config.get().logLevel);
+    const jobRepo = new JobRepository(dataDir, logger);
+    const characterRepo = new CharacterRepository(dataDir, logger);
+    await Promise.all([jobRepo.init(), characterRepo.init(), ensureDir(path.join(dataDir, 'uploads'))]);
+    return new MotionControlApp(config, logger, jobRepo, characterRepo);
+  }
+
+  get dataDir(): string {
+    return this.config.get().dataDir;
+  }
+
+  /** Resumes interrupted work. Call once the transport is ready to broadcast events. */
+  async start(): Promise<void> {
+    if (this.started) return;
+    this.started = true;
+    await this.characters.recover();
+    await this.jobs.recover();
+    this.ffmpeg.version().catch((error: Error) => this.logger.warn(error.message));
+    this.logger.info('Motion Control engine started', { dataDir: this.dataDir });
+  }
+
+  async stop(): Promise<void> {
+    this.characters.shutdown();
+    await this.scheduler.shutdown();
+    this.logger.info('Motion Control engine stopped');
+  }
+
+  /** Absolute path of a job artifact, used by transports to stream media. */
+  jobFile(jobId: string, asset: 'source' | 'output' | 'poster' | 'motion' | 'character'): string | undefined {
+    const job = this.jobRepo.get(jobId);
+    const a = job.artifacts;
+    switch (asset) {
+      case 'source':
+        return job.input.video.kind === 'file' ? job.input.video.path : undefined;
+      case 'motion':
+        return a.motionVideoPath;
+      case 'output':
+        return a.outputPath;
+      case 'poster':
+        return a.posterPath;
+      case 'character':
+        return a.characterImagePath ?? this.characterRepo.find(job.input.characterId)?.imagePath;
+    }
+  }
+
+  async diagnostics(): Promise<Diagnostics> {
+    const ffmpeg = await this.ffmpeg
+      .version()
+      .then((v): DiagnosticCheck => ({ ok: true, detail: v }))
+      .catch((e: Error): DiagnosticCheck => ({ ok: false, detail: e.message }));
+
+    let storage: DiagnosticCheck;
+    if (!this.storage.isConfigured) {
+      storage = { ok: false, detail: 'Not configured — only video URLs can be processed' };
+    } else {
+      storage = await this.storage
+        .check()
+        .then((): DiagnosticCheck => ({ ok: true, detail: `Bucket "${this.config.get().storage.bucket}" reachable` }))
+        .catch((e: Error): DiagnosticCheck => ({ ok: false, detail: e.message }));
+    }
+
+    return {
+      ffmpeg,
+      kling: this.kling.isConfigured ? { ok: true, detail: 'API key set' } : { ok: false, detail: 'API key missing' },
+      meshy: this.meshy.isConfigured ? { ok: true, detail: 'API key set' } : { ok: false, detail: 'API key missing (character generation disabled)' },
+      storage,
+      scheduler: this.scheduler.stats,
+    };
+  }
+}
