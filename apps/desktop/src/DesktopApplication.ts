@@ -143,8 +143,12 @@ export class DesktopApplication {
     });
   }
 
+  /** Brings the app forward; on macOS the window may have been closed while the app kept running. */
   private focusWindow(): void {
-    if (!this.window) return;
+    if (!this.window) {
+      if (this.uiUrl) this.createWindow(this.uiUrl);
+      return;
+    }
     if (this.window.isMinimized()) this.window.restore();
     this.window.focus();
   }
