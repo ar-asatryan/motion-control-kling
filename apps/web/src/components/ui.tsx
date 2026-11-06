@@ -14,9 +14,9 @@ export function ProgressBar({ value, tone = 'busy' }: { value: number; tone?: 'b
   );
 }
 
-export function Card({ title, subtitle, actions, children, step }: { title?: ReactNode; subtitle?: ReactNode; actions?: ReactNode; children: ReactNode; step?: number }) {
+export function Card({ title, subtitle, actions, children, step, id, invalid }: { title?: ReactNode; subtitle?: ReactNode; actions?: ReactNode; children: ReactNode; step?: number; id?: string; invalid?: boolean }) {
   return (
-    <section className="card">
+    <section className={invalid ? 'card card--invalid' : 'card'} id={id}>
       {(title || actions) && (
         <header className="card__header">
           <div className="card__titles">

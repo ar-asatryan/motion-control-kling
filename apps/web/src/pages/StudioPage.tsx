@@ -10,6 +10,18 @@ import { navigate } from '../state/router';
 const MAX_SECONDS = { image: 10, video: 30 } as const;
 
 type VideoMode = 'file' | 'url';
+
+interface Blocker {
+  key: string;
+  message: string;
+  /** Studio step to highlight and scroll to. */
+  step?: 1 | 2;
+  fix?: { label: string; href: string };
+}
+
+function scrollToStep(step: number): void {
+  document.getElementById(`step-${step}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
 type CharacterMode = 'library' | 'upload' | 'generate';
 
 export function StudioPage() {
@@ -55,10 +67,26 @@ export function StudioPage() {
     const timer = setInterval(() => void store.refreshSettings(), 4_000);
     return () => clearInterval(timer);
   }, [uploadsBlocked]);
-  const canSubmit = hasVideo && selected?.status === 'ready' && klingReady && !needsStorage && uploadProgress === undefined;
-
   const trimmedWarning = videoDuration !== undefined && videoDuration > MAX_SECONDS[orientation];
   const tooShort = videoDuration !== undefined && videoDuration < 3;
+  const uploading = uploadProgress !== undefined;
+
+  // Everything still missing before a job can start. The button stays clickable
+  // and, when pressed, lists these instead of silently doing nothing.
+  const blockers: Blocker[] = [];
+  if (!klingReady) blockers.push({ key: 'kling', message: 'Your Kling API key is missing.', fix: { label: 'Open Settings', href: '#/settings' } });
+  if (videoMode === 'file' && !videoFile) blockers.push({ key: 'video', step: 1, message: 'Add a motion video.' });
+  if (videoMode === 'url' && !hasVideo) blockers.push({ key: 'video', step: 1, message: 'Enter a video URL that starts with http:// or https://.' });
+  if (hasVideo && tooShort) blockers.push({ key: 'short', step: 1, message: `The video is ${videoDuration!.toFixed(1)} s long; Kling needs at least 3 s.` });
+  if (needsStorage) blockers.push({ key: 'uploads', step: 1, message: 'Uploaded videos need cloudflared (run “brew install cloudflared” in Terminal), a storage bucket in Settings, or a video URL instead.' });
+  if (!selected) blockers.push({ key: 'character', step: 2, message: 'Choose a character.' });
+  else if (selected.status === 'generating') blockers.push({ key: 'character', step: 2, message: `“${selected.name}” is still being generated; wait for it to finish.` });
+  else if (selected.status !== 'ready') blockers.push({ key: 'character', step: 2, message: `“${selected.name}” is not usable (generation failed); pick another character.` });
+
+  const [showBlockers, setShowBlockers] = useState(false);
+  const [submitError, setSubmitError] = useState<string>();
+  const visibleBlockers = showBlockers ? blockers : [];
+  const stepInvalid = (step: number) => visibleBlockers.some((b) => b.step === step);
 
   const uploadCharacter = async (file: File) => {
     setUploadingCharacter(true);
@@ -76,7 +104,15 @@ export function StudioPage() {
   };
 
   const submit = async () => {
-    if (!canSubmit || !characterId) return;
+    if (uploading) return;
+    setSubmitError(undefined);
+    if (blockers.length || !characterId) {
+      setShowBlockers(true);
+      const first = blockers.find((b) => b.step);
+      if (first) scrollToStep(first.step!);
+      return;
+    }
+    setShowBlockers(false);
     setUploadProgress(0);
     try {
       const job = await api.createJob(
@@ -95,7 +131,7 @@ export function StudioPage() {
       store.toast('success', 'Job started');
       navigate({ name: 'job', id: job.id });
     } catch (error) {
-      store.toast('error', (error as Error).message);
+      setSubmitError((error as Error).message);
     } finally {
       setUploadProgress(undefined);
     }
@@ -129,7 +165,7 @@ export function StudioPage() {
 
       <div className="studio">
         <div className="studio__main">
-          <Card step={1} title="Motion reference video" subtitle="One person, full body visible, single continuous shot, 3–30 s." actions={
+          <Card step={1} id="step-1" invalid={stepInvalid(1)} title="Motion reference video" subtitle="One person, full body visible, single continuous shot, 3–30 s." actions={
             <Segmented<VideoMode> value={videoMode} onChange={(m) => { setVideoMode(m); setVideoDuration(undefined); }} options={[{ value: 'file', label: 'Upload' }, { value: 'url', label: 'URL' }]} />
           }>
             {videoMode === 'file' ? (
@@ -165,7 +201,7 @@ export function StudioPage() {
             )}
           </Card>
 
-          <Card step={2} title="Character" subtitle="Who should perform the motion. Proportions should match the performer (full body ↔ full body)." actions={
+          <Card step={2} id="step-2" invalid={stepInvalid(2)} title="Character" subtitle="Who should perform the motion. Proportions should match the performer (full body ↔ full body)." actions={
             <Segmented<CharacterMode> value={characterMode} onChange={setCharacterMode} options={[{ value: 'library', label: 'Library' }, { value: 'upload', label: 'Upload' }, { value: 'generate', label: 'Meshy AI' }]} />
           }>
             {characterMode === 'library' && (
@@ -234,9 +270,32 @@ export function StudioPage() {
                 <ProgressBar value={uploadProgress * 100} />
               </div>
             )}
-            <button className="btn btn--primary btn--block btn--lg" disabled={!canSubmit} onClick={submit}>
-              {Icon.sparkle} Generate video
+            <button className="btn btn--primary btn--block btn--lg" disabled={uploading} onClick={submit}>
+              {Icon.sparkle} {uploading ? `Uploading ${Math.round(uploadProgress! * 100)}%…` : 'Generate video'}
             </button>
+            {visibleBlockers.length > 0 && (
+              <div className="form-errors" role="alert">
+                <p className="form-errors__title">Before generating:</p>
+                <ul>
+                  {visibleBlockers.map((b) => (
+                    <li key={b.key}>
+                      <span>{b.message}</span>
+                      {b.fix ? (
+                        <a href={b.fix.href}>{b.fix.label}</a>
+                      ) : b.step ? (
+                        <button type="button" className="link" onClick={() => scrollToStep(b.step!)}>Go to step {b.step}</button>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {submitError && (
+              <div className="form-errors" role="alert">
+                <p className="form-errors__title">Could not start the job</p>
+                <p>{submitError}</p>
+              </div>
+            )}
           </Card>
         </aside>
       </div>
