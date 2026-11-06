@@ -1,12 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { anySignal } from '../common/async.js';
-import { ProviderError, ValidationError } from '../common/errors.js';
+import { ConfigurationError, ProviderError, ValidationError } from '../common/errors.js';
 import { extensionFromUrl, mimeTypeFor, pathExists, writeResponseToFile } from '../common/fs.js';
 import type { PipelineConfig } from '../config/AppConfig.js';
 import type { Job } from '../domain/job/Job.js';
 import { MediaProcessor } from '../media/MediaProcessor.js';
 import { KlingClient } from '../providers/kling/KlingClient.js';
+import type { MeshyAspectRatio, MeshyClient } from '../providers/meshy/MeshyClient.js';
 import type { CharacterRepository } from '../repositories/repositories.js';
 import type { AssetStorage } from '../storage/AssetStorage.js';
 import type { AssetStorageRouter } from '../storage/AssetStorageRouter.js';
@@ -96,7 +97,119 @@ export class PrepareVideoStep extends PipelineStep {
   }
 }
 
-/** 3. Publish local media at URLs Kling can fetch. */
+/** Meshy's supported output ratios, used to match the video frame as closely as possible. */
+const MESHY_RATIOS: Array<[MeshyAspectRatio, number]> = [
+  ['9:16', 9 / 16], ['2:3', 2 / 3], ['3:4', 3 / 4], ['1:1', 1], ['4:3', 4 / 3], ['3:2', 3 / 2], ['16:9', 16 / 9],
+];
+
+/**
+ * 3. Keep the video's background: Kling preserves the scene of its reference
+ * image, so re-render the video's opening frame with the character in place of
+ * the performer (Meshy image-to-image) and use that as the reference.
+ * Skipped when the job keeps the character photo's background.
+ */
+export class ComposeSceneStep extends PipelineStep {
+  readonly stage = 'composing_scene' as const;
+
+  constructor(
+    private readonly meshy: MeshyClient,
+    private readonly media: MediaProcessor,
+  ) {
+    super();
+  }
+
+  async isComplete(job: Job): Promise<boolean> {
+    if ((job.input.background ?? 'character') !== 'video') return true;
+    const scene = job.artifacts.sceneImagePath;
+    return Boolean(scene && (await pathExists(scene)));
+  }
+
+  async execute({ job, workspace, signal, checkpoint }: StepContext): Promise<void> {
+    if (!this.meshy.isConfigured) {
+      throw new ConfigurationError('Keeping the video’s background uses Meshy to place the character into the scene. Add a Meshy API key in Settings, or set Background to “Character photo”.');
+    }
+    const a = job.artifacts;
+    if (!a.characterImagePath) throw new ValidationError('No prepared character image');
+
+    let frame = a.firstFramePath;
+    if (!frame || !(await pathExists(frame))) {
+      const video = a.motionVideoPath ?? a.motionVideoUrl;
+      if (!video) throw new ValidationError('No prepared motion video');
+      job.reportProgress(0.05, 'Capturing the video’s first frame');
+      await checkpoint();
+      frame = await this.media.extractFirstFrame(video, path.join(workspace.workDir, 'first-frame.jpg'), signal);
+      job.setArtifacts({ firstFramePath: frame });
+    }
+
+    let taskId = a.sceneTaskId;
+    if (!taskId) {
+      const { width, height } = await this.media.inspectImage(frame, signal);
+      taskId = await this.meshy.createImageToImage(
+        {
+          prompt: ComposeSceneStep.prompt(job.input.prompt),
+          referenceImageUrls: [await toDataUri(a.characterImagePath), await toDataUri(frame)],
+          aspectRatio: ComposeSceneStep.closestRatio(width / height),
+        },
+        signal,
+      );
+      job.setArtifacts({ sceneTaskId: taskId });
+      job.log('info', `Meshy scene task ${taskId} started (placing the character into the video's first frame)`);
+    }
+    job.reportProgress(0.15, 'Placing the character into the video’s scene');
+    await checkpoint();
+
+    const task = await this.meshy.waitForImageTask('image-to-image', taskId, {
+      intervalMs: 3_000,
+      timeoutMs: 10 * 60_000,
+      signal,
+      onProgress: async (t) => {
+        job.reportProgress(0.15 + 0.75 * (Math.min(100, t.progress ?? 0) / 100));
+        await checkpoint({ throttle: true });
+      },
+    });
+
+    const raw = path.join(workspace.workDir, 'scene-raw.png');
+    const res = await fetch(task.image_urls![0]!, { signal });
+    if (!res.ok || !res.body) throw new ProviderError('meshy', `Could not download the composed scene (HTTP ${res.status})`);
+    await writeResponseToFile(res.body, raw, signal);
+    const normalized = await this.media.normalizeCharacterImage(raw, workspace.workDir, signal, 'scene.jpg');
+    job.setArtifacts({ sceneImagePath: normalized.path, sceneTaskId: undefined });
+    job.log('info', 'Character placed into the video’s scene; Kling will keep this background');
+    job.reportProgress(1);
+    await checkpoint();
+  }
+
+  static prompt(userPrompt?: string): string {
+    const lines = [
+      'Image 1 shows a character. Image 2 is the first frame of a video.',
+      'Recreate image 2 exactly, but replace the main person in it with the character from image 1.',
+      'Keep everything else from image 2 unchanged: the background and surroundings, camera angle, framing and zoom, lighting and colours, and the person’s pose, position, size and facial expression.',
+      'The character keeps their own identity from image 1: face, hair, skin tone, body shape and clothing.',
+      'Photorealistic and seamlessly lit to match image 2. One main person, no text, no borders.',
+    ];
+    if (userPrompt?.trim()) lines.push(`Additional details: ${userPrompt.trim()}`);
+    return lines.join(' ');
+  }
+
+  static closestRatio(ratio: number): MeshyAspectRatio {
+    let best = MESHY_RATIOS[0]!;
+    for (const candidate of MESHY_RATIOS) {
+      if (Math.abs(Math.log(candidate[1] / ratio)) < Math.abs(Math.log(best[1] / ratio))) best = candidate;
+    }
+    return best[0];
+  }
+}
+
+async function toDataUri(file: string): Promise<string> {
+  return `data:${mimeTypeFor(file)};base64,${(await readFile(file)).toString('base64')}`;
+}
+
+/** The image Kling animates: the composed scene when the video's background is kept, else the character. */
+export function referenceImagePath(job: Job): string | undefined {
+  return job.artifacts.sceneImagePath ?? job.artifacts.characterImagePath;
+}
+
+/** 4. Publish local media at URLs Kling can fetch. */
 export class UploadAssetsStep extends PipelineStep {
   readonly stage = 'uploading_assets' as const;
 
@@ -125,11 +238,12 @@ export class UploadAssetsStep extends PipelineStep {
       job.setArtifacts({ motionVideoUrl: asset.url, motionVideoUrlExpiresAt: asset.expiresAt, remoteKeys });
     }
 
-    if (!a.characterImagePath) throw new ValidationError('No prepared character image');
+    const reference = referenceImagePath(job);
+    if (!reference) throw new ValidationError('No prepared character image');
     if (this.storage.hostsImages) {
       job.reportProgress(0.7, 'Uploading character image');
       await checkpoint();
-      const asset = await this.storage.upload(a.characterImagePath, `${prefix}/character.jpg`, 'image/jpeg', signal);
+      const asset = await this.storage.upload(reference, `${prefix}/${path.basename(reference)}`, 'image/jpeg', signal);
       remoteKeys.push(asset.key);
       job.setArtifacts({ characterImageRef: asset.url, remoteKeys });
     } else {
@@ -153,7 +267,7 @@ export class UploadAssetsStep extends PipelineStep {
   }
 }
 
-/** 4. Create the Kling Motion Control task (idempotent via external task id). */
+/** 5. Create the Kling Motion Control task (idempotent via external task id). */
 export class SubmitTaskStep extends PipelineStep {
   readonly stage = 'submitting' as const;
 
@@ -178,9 +292,10 @@ export class SubmitTaskStep extends PipelineStep {
       return;
     }
 
-    const { characterImageRef, characterImagePath, motionVideoUrl } = job.artifacts;
-    if (!characterImageRef || !motionVideoUrl || !characterImagePath) throw new ValidationError('Assets are not uploaded');
-    const image = characterImageRef === 'base64' ? (await readFile(characterImagePath)).toString('base64') : characterImageRef;
+    const { characterImageRef, motionVideoUrl } = job.artifacts;
+    const reference = referenceImagePath(job);
+    if (!characterImageRef || !motionVideoUrl || !reference) throw new ValidationError('Assets are not uploaded');
+    const image = characterImageRef === 'base64' ? (await readFile(reference)).toString('base64') : characterImageRef;
 
     const task = await this.kling.createMotionControlTask(
       {
@@ -201,7 +316,7 @@ export class SubmitTaskStep extends PipelineStep {
   }
 }
 
-/** 5. Wait for Kling to render the video. */
+/** 6. Wait for Kling to render the video. */
 export class AwaitGenerationStep extends PipelineStep {
   readonly stage = 'generating' as const;
 
@@ -243,7 +358,7 @@ export class AwaitGenerationStep extends PipelineStep {
   }
 }
 
-/** 6. Download the result before Kling's 30-day retention expires. */
+/** 7. Download the result before Kling's 30-day retention expires. */
 export class DownloadResultStep extends PipelineStep {
   readonly stage = 'downloading' as const;
 
@@ -278,7 +393,7 @@ export class DownloadResultStep extends PipelineStep {
   }
 }
 
-/** 7. Inspect the output, render a poster frame and clean up temporary remote files. */
+/** 8. Inspect the output, render a poster frame and clean up temporary remote files. */
 export class FinalizeStep extends PipelineStep {
   readonly stage = 'finalizing' as const;
 

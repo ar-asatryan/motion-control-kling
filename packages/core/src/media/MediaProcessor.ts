@@ -175,7 +175,7 @@ export class MediaProcessor {
    * side, aspect ratio within 1:2.5–2.5:1 (padded on a neutral canvas), alpha
    * flattened, and a bounded long side.
    */
-  async normalizeCharacterImage(input: string, outputDir: string, signal?: AbortSignal): Promise<NormalizedImage> {
+  async normalizeCharacterImage(input: string, outputDir: string, signal?: AbortSignal, fileName = 'character.jpg'): Promise<NormalizedImage> {
     const info = await this.inspectImage(input, signal);
     const limits = KlingLimits.image;
     const adjustments: string[] = [];
@@ -195,7 +195,7 @@ export class MediaProcessor {
     if (sw / sh < limits.minAspect) cw = even(Math.ceil(sh * limits.minAspect));
     if (cw !== sw || ch !== sh) adjustments.push(`Padded to ${cw}×${ch} to satisfy the 1:2.5–2.5:1 aspect range`);
 
-    const output = path.join(outputDir, 'character.jpg');
+    const output = path.join(outputDir, fileName);
     await this.ffmpeg.ffmpeg(
       [
         '-i', input,
@@ -213,6 +213,12 @@ export class MediaProcessor {
   }
 
   /** Extracts a representative still frame for thumbnails. */
+  /** Full-resolution still of the video's first frame (local path or URL). */
+  async extractFirstFrame(video: string, output: string, signal?: AbortSignal): Promise<string> {
+    await this.ffmpeg.ffmpeg(['-i', video, '-frames:v', '1', '-q:v', '2', output], signal);
+    return output;
+  }
+
   async extractPoster(video: string, output: string, signal?: AbortSignal): Promise<string> {
     await this.ffmpeg.ffmpeg(['-ss', '0.5', '-i', video, '-frames:v', '1', '-vf', 'scale=640:-2', '-q:v', '3', output], signal);
     return output;

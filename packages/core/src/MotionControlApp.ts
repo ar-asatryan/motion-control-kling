@@ -8,6 +8,7 @@ import { MediaProcessor } from './media/MediaProcessor.js';
 import { MotionControlPipeline } from './pipeline/MotionControlPipeline.js';
 import {
   AwaitGenerationStep,
+  ComposeSceneStep,
   DownloadResultStep,
   FinalizeStep,
   PrepareCharacterStep,
@@ -85,6 +86,7 @@ export class MotionControlApp {
     const pipeline = new MotionControlPipeline([
       new PrepareCharacterStep(characterRepo, media),
       new PrepareVideoStep(media),
+      new ComposeSceneStep(this.meshy, media),
       new UploadAssetsStep(this.storage),
       new SubmitTaskStep(this.kling),
       new AwaitGenerationStep(this.kling, () => cfg().pipeline),
@@ -93,7 +95,7 @@ export class MotionControlApp {
     ], this.storage);
 
     this.scheduler = new JobScheduler(jobRepo, pipeline, this.events, () => cfg().pipeline.maxConcurrentJobs, logger);
-    this.jobs = new JobService(jobRepo, characterRepo, this.scheduler, this.events, logger.child({ scope: 'jobs' }));
+    this.jobs = new JobService(jobRepo, characterRepo, this.scheduler, this.events, logger.child({ scope: 'jobs' }), () => this.meshy.isConfigured);
     this.characters = new CharacterService(characterRepo, jobRepo, this.meshy, media, this.events, logger.child({ scope: 'characters' }));
 
     config.on('changed', () => {
@@ -139,7 +141,7 @@ export class MotionControlApp {
   }
 
   /** Absolute path of a job artifact, used by transports to stream media. */
-  jobFile(jobId: string, asset: 'source' | 'output' | 'poster' | 'motion' | 'character'): string | undefined {
+  jobFile(jobId: string, asset: 'source' | 'output' | 'poster' | 'motion' | 'character' | 'scene'): string | undefined {
     const job = this.jobRepo.get(jobId);
     const a = job.artifacts;
     switch (asset) {
@@ -153,6 +155,8 @@ export class MotionControlApp {
         return a.posterPath;
       case 'character':
         return a.characterImagePath ?? this.characterRepo.find(job.input.characterId)?.imagePath;
+      case 'scene':
+        return a.sceneImagePath;
     }
   }
 

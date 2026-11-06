@@ -7,6 +7,13 @@ export type VideoSource =
   | { kind: 'file'; path: string; originalName: string }
   | { kind: 'url'; url: string };
 
+/**
+ * Where the output's background comes from. Kling keeps the scene of its
+ * reference image, so `video` first re-renders the video's opening frame with
+ * the character in it (Meshy) and sends that as the reference instead.
+ */
+export type BackgroundSource = 'video' | 'character';
+
 export interface JobInput {
   title: string;
   video: VideoSource;
@@ -15,12 +22,20 @@ export interface JobInput {
   orientation: CharacterOrientation;
   resolution: OutputResolution;
   audio: AudioMode;
+  /** Absent on jobs created before this option existed (= `character`). */
+  background?: BackgroundSource;
 }
 
 /** Checkpointed outputs of each stage. Their presence lets a job resume where it stopped. */
 export interface JobArtifacts {
   characterImagePath?: string;
   sourceVideoInfo?: VideoInfo;
+  /** Opening frame of the motion video (scene to place the character in). */
+  firstFramePath?: string;
+  /** In-flight Meshy task, so a restart resumes instead of paying twice. */
+  sceneTaskId?: string;
+  /** Character re-rendered into the video's first frame; sent to Kling instead of the raw character image. */
+  sceneImagePath?: string;
   motionVideoPath?: string;
   motionVideoInfo?: VideoInfo;
   /** URL Kling fetches the motion video from. */

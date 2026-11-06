@@ -4,6 +4,7 @@ export const STATUS_LABEL: Record<JobStatus, string> = {
   queued: 'Queued',
   preparing_character: 'Preparing character',
   preparing_video: 'Preparing video',
+  composing_scene: 'Placing in scene',
   uploading_assets: 'Uploading',
   submitting: 'Submitting',
   generating: 'Generating',

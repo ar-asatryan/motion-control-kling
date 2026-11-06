@@ -118,8 +118,8 @@ export function JobDetailPage({ id }: { id: string }) {
           <video src={sourceUrl} controls muted playsInline preload="metadata" />
         </figure>
         <figure>
-          <figcaption>Character</figcaption>
-          <img src={api.jobMediaUrl(job.id, 'character')} alt="Character" />
+          <figcaption>{job.artifacts.sceneImagePath ? 'Character in the video’s scene' : 'Character'}</figcaption>
+          <img src={api.jobMediaUrl(job.id, job.artifacts.sceneImagePath ? 'scene' : 'character', job.artifacts.sceneImagePath ? job.updatedAt : undefined)} alt="Character" />
         </figure>
         <figure className="compare__result">
           <figcaption>Result</figcaption>
@@ -160,13 +160,15 @@ export function JobDetailPage({ id }: { id: string }) {
   );
 }
 
-const STAGES: JobSnapshot['status'][] = ['preparing_character', 'preparing_video', 'uploading_assets', 'submitting', 'generating', 'downloading', 'finalizing'];
+const STAGES: JobSnapshot['status'][] = ['preparing_character', 'preparing_video', 'composing_scene', 'uploading_assets', 'submitting', 'generating', 'downloading', 'finalizing'];
 
 function Stages({ job }: { job: JobSnapshot }) {
-  const current = STAGES.indexOf(job.status);
+  // The scene stage only runs when the job keeps the video's background.
+  const stages = STAGES.filter((s) => s !== 'composing_scene' || job.input.background === 'video');
+  const current = stages.indexOf(job.status);
   return (
     <ol className="stages">
-      {STAGES.map((stage, i) => (
+      {stages.map((stage, i) => (
         <li key={stage} className={i < current ? 'is-done' : i === current ? 'is-current' : ''}>
           {STATUS_LABEL[stage]}
         </li>

@@ -31,6 +31,7 @@ export interface CreateJobForm {
   orientation: 'image' | 'video';
   resolution: '720p' | '1080p';
   audio: 'original' | 'off';
+  background: 'video' | 'character';
 }
 
 export type UploadProgress = (fraction: number) => void;
@@ -66,7 +67,7 @@ export class ApiClient {
     await this.json('DELETE', `/jobs/${id}`);
   }
 
-  jobMediaUrl(id: string, asset: 'source' | 'motion' | 'output' | 'poster' | 'character', version?: number): string {
+  jobMediaUrl(id: string, asset: 'source' | 'motion' | 'output' | 'poster' | 'character' | 'scene', version?: number): string {
     return `${this.base}/jobs/${id}/media/${asset}${version ? `?v=${version}` : ''}`;
   }
 

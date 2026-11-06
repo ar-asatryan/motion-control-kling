@@ -34,7 +34,7 @@ cp .env.example .env        # optional: you can also enter keys in Settings
 
 In the app, open **Settings** and add:
 1. **Kling API key**. Required.
-2. **Meshy API key**. Optional; needed only for AI character design.
+2. **Meshy API key**. Needed to keep the **video's background** (the default) and for AI character design. Without it, choose *Background → Character photo*.
 3. **Storage: nothing to configure** if `cloudflared` is installed. Kling only fetches the motion video by URL. Without a bucket, an uploaded video stays on your machine and is shared with Kling through a temporary, private Cloudflare tunnel, using a random link that expires and is revoked when the job finishes. For heavy use you can configure an **S3-compatible bucket** instead (Cloudflare R2, AWS S3, MinIO or Backblaze B2). A bucket always takes priority. You can also submit a public video **URL**.
 
 ---
@@ -65,7 +65,7 @@ In the app, open **Settings** and add:
 ### Job lifecycle (state machine)
 
 ```
-queued → preparing_character → preparing_video → uploading_assets → submitting
+queued → preparing_character → preparing_video → composing_scene → uploading_assets → submitting
        → generating → downloading → finalizing → succeeded
 any active stage → failed | cancelled        failed | cancelled → queued (retry)
 ```
@@ -74,6 +74,7 @@ any active stage → failed | cancelled        failed | cancelled → queued (re
 | --- | --- | --- |
 | `preparing_character` | Image rescaled to at least 300 px, padded into the 1:2.5–2.5:1 aspect range, alpha flattened, exported as JPEG | `characterImagePath` |
 | `preparing_video` | Probe; enforce the 3 s minimum; trim to 10 s / 30 s depending on orientation; scale into 340–3850 px; H.264 MP4 under 100 MB. Compliant URLs pass through untouched | `motionVideoPath` / `motionVideoUrl` |
+| `composing_scene` | **Keeps the video's background** (default). Kling keeps the scene of its reference image, so Meshy (image-to-image) first redraws the video's first frame with your character in place of the performer, keeping the background, framing, lighting and pose. That image becomes Kling's reference. The Meshy task id is checkpointed, so a restart never pays twice. Skipped when Background = *Character photo* | `firstFramePath`, `sceneImagePath` |
 | `uploading_assets` | Upload to the bucket and presign, or share through the tunnel. Without a bucket the image goes inline as base64. Dead tunnel links (after a restart) are re-shared | `motionVideoUrl`, `characterImageRef` |
 | `submitting` | `POST /motion-control/kling-3.0` with an idempotent `external_task_id` | `klingTaskId` |
 | `generating` | Poll `GET /tasks` and show progress | `resultUrl` |

@@ -19,6 +19,7 @@ export const CreateJobSchema = z.object({
   orientation: z.enum(['image', 'video']).default('video'),
   resolution: z.enum(['720p', '1080p']).default('1080p'),
   audio: z.enum(['original', 'off']).default('original'),
+  background: z.enum(['video', 'character']).default('video'),
   videoUrl: z.string().url().optional(),
 });
 
@@ -38,6 +39,8 @@ export class JobService {
     private readonly scheduler: JobScheduler,
     private readonly events: AppEventBus,
     private readonly logger: Logger,
+    /** Keeping the video's background needs Meshy (see ComposeSceneStep). */
+    private readonly canComposeScenes: () => boolean = () => false,
   ) {}
 
   list(): JobSnapshot[] {
@@ -58,6 +61,9 @@ export class JobService {
 
     const character = this.characters.get(request.characterId);
     if (!character.isReady) throw new ValidationError(`Character "${character.name}" is not ready yet`);
+    if (request.background === 'video' && !this.canComposeScenes()) {
+      throw new ValidationError('Keeping the video’s background needs a Meshy API key (it places your character into the video’s scene). Add it in Settings, or set Background to “Character photo”.');
+    }
 
     const videoName = path.parse(videoFile ? videoFile.originalName : new URL(request.videoUrl!).pathname).name || 'video';
     const title = request.title || `${character.name} × ${videoName}`;
@@ -83,6 +89,7 @@ export class JobService {
         orientation: request.orientation,
         resolution: request.resolution,
         audio: request.audio,
+        background: request.background,
       },
       id,
     );

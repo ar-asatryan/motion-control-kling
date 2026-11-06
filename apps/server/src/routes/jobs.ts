@@ -3,7 +3,7 @@ import { ValidationError, discardUpload, type MotionControlApp } from '@vmc/core
 import { sendMedia } from '../http/sendMedia.js';
 import { blankToUndefined, readMultipart } from '../http/uploads.js';
 
-const JOB_ASSETS = ['source', 'motion', 'output', 'poster', 'character'] as const;
+const JOB_ASSETS = ['source', 'motion', 'output', 'poster', 'character', 'scene'] as const;
 type JobAsset = (typeof JOB_ASSETS)[number];
 
 export function registerJobRoutes(api: FastifyInstance, app: MotionControlApp): void {
@@ -28,6 +28,7 @@ export function registerJobRoutes(api: FastifyInstance, app: MotionControlApp): 
             orientation: blankToUndefined(fields.orientation) as 'image' | 'video' | undefined,
             resolution: blankToUndefined(fields.resolution) as '720p' | '1080p' | undefined,
             audio: blankToUndefined(fields.audio) as 'original' | 'off' | undefined,
+            background: blankToUndefined(fields.background) as 'video' | 'character' | undefined,
             videoUrl: blankToUndefined(fields.videoUrl),
           },
           file,

@@ -145,8 +145,9 @@ export class Job {
     if (this.state.status !== 'failed' && this.state.status !== 'cancelled') {
       throw new ConflictError('Only failed or cancelled jobs can be retried', { jobId: this.id, status: this.state.status });
     }
-    const { characterImagePath, sourceVideoInfo, motionVideoPath, motionVideoInfo, remoteKeys } = this.state.artifacts;
-    this.state.artifacts = { characterImagePath, sourceVideoInfo, motionVideoPath, motionVideoInfo, remoteKeys };
+    // Keep local, already-paid-for work (including the composed scene); drop remote/provider state.
+    const { characterImagePath, sourceVideoInfo, motionVideoPath, motionVideoInfo, firstFramePath, sceneImagePath, remoteKeys } = this.state.artifacts;
+    this.state.artifacts = { characterImagePath, sourceVideoInfo, motionVideoPath, motionVideoInfo, firstFramePath, sceneImagePath, remoteKeys };
     this.state.attempt += 1;
     this.state.error = undefined;
     this.state.progress = 0;

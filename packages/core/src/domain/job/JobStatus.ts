@@ -2,6 +2,7 @@
 export const ACTIVE_STAGES = [
   'preparing_character',
   'preparing_video',
+  'composing_scene',
   'uploading_assets',
   'submitting',
   'generating',
@@ -17,9 +18,10 @@ export const TERMINAL_STATUSES: readonly TerminalStatus[] = ['succeeded', 'faile
 
 /** Share of overall progress (0–100) each stage spans: [start, end]. */
 export const STAGE_PROGRESS: Record<ActiveStage, readonly [number, number]> = {
-  preparing_character: [0, 5],
-  preparing_video: [5, 15],
-  uploading_assets: [15, 25],
+  preparing_character: [0, 4],
+  preparing_video: [4, 10],
+  composing_scene: [10, 22],
+  uploading_assets: [22, 25],
   submitting: [25, 28],
   generating: [28, 92],
   downloading: [92, 98],
@@ -30,6 +32,7 @@ export const STAGE_LABELS: Record<JobStatus, string> = {
   queued: 'Queued',
   preparing_character: 'Preparing character',
   preparing_video: 'Preparing motion video',
+  composing_scene: 'Placing character in scene',
   uploading_assets: 'Uploading assets',
   submitting: 'Submitting to Kling',
   generating: 'Generating video',

@@ -15,7 +15,7 @@ interface Blocker {
   key: string;
   message: string;
   /** Studio step to highlight and scroll to. */
-  step?: 1 | 2;
+  step?: 1 | 2 | 3;
   fix?: { label: string; href: string };
 }
 
@@ -38,6 +38,8 @@ export function StudioPage() {
   const [orientation, setOrientation] = useState<CreateJobForm['orientation']>('video');
   const [resolution, setResolution] = useState<CreateJobForm['resolution']>('1080p');
   const [audio, setAudio] = useState<CreateJobForm['audio']>('original');
+  const [background, setBackground] = useState<CreateJobForm['background']>('video');
+  const meshyReady = settings?.meshy.apiKey.isSet ?? false;
   const [uploadProgress, setUploadProgress] = useState<number>();
   const [uploadingCharacter, setUploadingCharacter] = useState(false);
 
@@ -79,6 +81,7 @@ export function StudioPage() {
   if (videoMode === 'url' && !hasVideo) blockers.push({ key: 'video', step: 1, message: 'Enter a video URL that starts with http:// or https://.' });
   if (hasVideo && tooShort) blockers.push({ key: 'short', step: 1, message: `The video is ${videoDuration!.toFixed(1)} s long; Kling needs at least 3 s.` });
   if (needsStorage) blockers.push({ key: 'uploads', step: 1, message: 'Uploaded videos need cloudflared (run “brew install cloudflared” in Terminal), a storage bucket in Settings, or a video URL instead.' });
+  if (background === 'video' && !meshyReady) blockers.push({ key: 'background', step: 3, message: 'Keeping the video’s background needs a Meshy API key (it places your character into the scene). Add it in Settings, or set Background to “Character photo”.', fix: { label: 'Open Settings', href: '#/settings' } });
   if (!selected) blockers.push({ key: 'character', step: 2, message: 'Choose a character.' });
   else if (selected.status === 'generating') blockers.push({ key: 'character', step: 2, message: `“${selected.name}” is still being generated; wait for it to finish.` });
   else if (selected.status !== 'ready') blockers.push({ key: 'character', step: 2, message: `“${selected.name}” is not usable (generation failed); pick another character.` });
@@ -124,6 +127,7 @@ export function StudioPage() {
           orientation,
           resolution,
           audio,
+          background,
         },
         setUploadProgress,
       );
@@ -227,8 +231,13 @@ export function StudioPage() {
             )}
           </Card>
 
-          <Card step={3} title="Generation settings">
+          <Card step={3} id="step-3" invalid={stepInvalid(3)} title="Generation settings">
             <div className="grid-2">
+              <Field label="Background" hint={background === 'video'
+                ? 'Keeps the scene of your video: Meshy first places the character into the video’s opening frame (uses Meshy credits)'
+                : 'Uses the scene from your character photo'}>
+                <Segmented value={background} onChange={setBackground} options={[{ value: 'video', label: 'From video' }, { value: 'character', label: 'Character photo' }]} />
+              </Field>
               <Field label="Character orientation" hint={orientation === 'video' ? 'Follows the performer’s facing direction · up to 30 s' : 'Keeps the facing direction of your image · up to 10 s'}>
                 <Segmented value={orientation} onChange={setOrientation} options={[{ value: 'video', label: 'Match video' }, { value: 'image', label: 'Match image' }]} />
               </Field>
@@ -240,7 +249,7 @@ export function StudioPage() {
               </Field>
             </div>
             <Field label="Prompt (optional)" hint={`${prompt.length}/2500 · describe outfit, scene or style details`}>
-              <textarea value={prompt} onChange={(e) => setPrompt(e.target.value.slice(0, 2500))} rows={2} placeholder="The character wears a flowing red cape; sunset rooftop background" />
+              <textarea value={prompt} onChange={(e) => setPrompt(e.target.value.slice(0, 2500))} rows={2} placeholder="The character wears a flowing red cape" />
             </Field>
           </Card>
         </div>
@@ -254,6 +263,8 @@ export function StudioPage() {
               <dd>{selected?.name ?? '—'}</dd>
               <dt>Output</dt>
               <dd>{resolution} · {audio === 'original' ? 'with audio' : 'muted'}</dd>
+              <dt>Background</dt>
+              <dd>{background === 'video' ? 'From the video' : 'From the character photo'}</dd>
               {videoMode === 'file' && uploadsVia !== 'none' && (
                 <>
                   <dt>Sharing</dt>
