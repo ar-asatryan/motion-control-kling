@@ -15,6 +15,22 @@ export interface AssetStorage {
   readonly isConfigured: boolean;
   upload(localPath: string, key: string, contentType: string, signal?: AbortSignal): Promise<StoredAsset>;
   remove(key: string): Promise<void>;
-  /** Verifies credentials and bucket access. */
+  /** Verifies the backend is usable (credentials, bucket, binaries…). */
   check(): Promise<void>;
+  /**
+   * Whether a URL this storage handed out earlier still works. URLs that do not
+   * belong to this storage (e.g. a user-supplied video URL) count as usable.
+   */
+  isUrlUsable(url: string): boolean;
+}
+
+/** How local video uploads reach Kling — surfaced to the UI. */
+export interface UploadsStatus {
+  /** Backend that will host uploads right now. */
+  via: 's3' | 'tunnel' | 'none';
+  tunnel: {
+    enabled: boolean;
+    /** `cloudflared` binary found on this machine. */
+    installed: boolean;
+  };
 }

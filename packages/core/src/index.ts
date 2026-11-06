@@ -12,6 +12,7 @@ export * from './providers/kling/types.js';
 export { KlingClient } from './providers/kling/KlingClient.js';
 export * from './providers/meshy/MeshyClient.js';
 export type { VideoInfo, ImageInfo } from './media/MediaProcessor.js';
+export type { UploadsStatus } from './storage/AssetStorage.js';
 export * from './services/events.js';
 export * from './services/JobService.js';
 export * from './services/CharacterService.js';

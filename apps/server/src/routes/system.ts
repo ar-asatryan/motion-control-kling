@@ -6,10 +6,10 @@ export function registerSystemRoutes(api: FastifyInstance, app: MotionControlApp
 
   api.get('/diagnostics', async () => ({ diagnostics: await app.diagnostics() }));
 
-  api.get('/settings', async () => ({ settings: app.config.toPublic() }));
+  api.get('/settings', async () => ({ settings: app.publicSettings() }));
 
   api.put('/settings', async (req) => {
     await app.config.update(req.body ?? {});
-    return { settings: app.config.toPublic() };
+    return { settings: app.publicSettings() };
   });
 }

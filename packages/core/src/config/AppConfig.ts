@@ -46,6 +46,13 @@ export const AppConfigSchema = z.object({
     urlTtlSeconds: z.coerce.number().int().min(300).max(7 * 24 * 3600).default(6 * 3600),
     keyPrefix: z.string().default('motion-control'),
   }),
+  /** Fallback when no bucket is configured: share files through a Cloudflare quick tunnel. */
+  tunnel: z.object({
+    enabled: bool.transform((v) => v ?? true),
+    cloudflaredPath: optionalString,
+    /** Lifetime of each shared link; Kling fetches the video shortly after submission. */
+    shareTtlSeconds: z.coerce.number().int().min(300).max(24 * 3600).default(6 * 3600),
+  }),
   pipeline: z.object({
     maxConcurrentJobs: z.coerce.number().int().min(1).max(16).default(2),
     pollIntervalMs: z.coerce.number().int().min(1_000).default(5_000),
@@ -64,6 +71,7 @@ export type AppConfigInput = z.input<typeof AppConfigSchema>;
 export type KlingConfig = AppConfig['kling'];
 export type MeshyConfig = AppConfig['meshy'];
 export type StorageConfig = AppConfig['storage'];
+export type TunnelConfig = AppConfig['tunnel'];
 export type PipelineConfig = AppConfig['pipeline'];
 export type MediaConfig = AppConfig['media'];
 
@@ -98,6 +106,11 @@ export function configFromEnv(env: NodeJS.ProcessEnv): Record<string, unknown> {
       publicBaseUrl: env.S3_PUBLIC_BASE_URL,
       urlTtlSeconds: env.S3_URL_TTL_SECONDS,
       keyPrefix: env.S3_KEY_PREFIX,
+    },
+    tunnel: {
+      enabled: env.STORAGE_TUNNEL,
+      cloudflaredPath: env.CLOUDFLARED_PATH,
+      shareTtlSeconds: env.TUNNEL_SHARE_TTL_SECONDS,
     },
     pipeline: {
       maxConcurrentJobs: env.MAX_CONCURRENT_JOBS,

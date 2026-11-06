@@ -4,6 +4,7 @@ import { AppConfigSchema, configFromEnv, deepMerge, prune, type AppConfig } from
 import { ValidationError } from '../common/errors.js';
 import { pathExists, readJson, writeJsonAtomic } from '../common/fs.js';
 import { TypedEventEmitter } from '../common/TypedEventEmitter.js';
+import type { UploadsStatus } from '../storage/AssetStorage.js';
 
 /**
  * The subset of configuration a user may change at runtime from the UI.
@@ -54,8 +55,8 @@ export interface SecretState {
   hint: string | null;
 }
 
-/** Settings as exposed to clients — secrets are never returned in clear text. */
-export interface PublicSettings {
+/** Config as exposed to clients — secrets are never returned in clear text. */
+export interface PublicConfig {
   kling: { apiKey: SecretState; baseUrl: string; motionControlPath: string };
   meshy: { apiKey: SecretState; imageModel: string };
   storage: {
@@ -70,6 +71,11 @@ export interface PublicSettings {
   };
   pipeline: { maxConcurrentJobs: number };
   dataDir: string;
+}
+
+/** Everything the UI needs about settings: config plus live capability status. */
+export interface PublicSettings extends PublicConfig {
+  uploads: UploadsStatus;
 }
 
 interface ConfigEvents {
@@ -121,7 +127,7 @@ export class ConfigManager extends TypedEventEmitter<ConfigEvents> {
     return next;
   }
 
-  toPublic(): PublicSettings {
+  toPublic(): PublicConfig {
     const c = this.current;
     return {
       kling: { apiKey: secret(c.kling.apiKey), baseUrl: c.kling.baseUrl, motionControlPath: c.kling.motionControlPath },
@@ -143,7 +149,7 @@ export class ConfigManager extends TypedEventEmitter<ConfigEvents> {
 
   private static resolve(envLayer: Record<string, unknown>, overrides: Record<string, unknown>): AppConfig {
     const merged = deepMerge(
-      { server: {}, kling: {}, meshy: {}, storage: {}, pipeline: {}, media: {} },
+      { server: {}, kling: {}, meshy: {}, storage: {}, tunnel: {}, pipeline: {}, media: {} },
       deepMerge(envLayer, overrides),
     );
     const result = AppConfigSchema.safeParse(merged);

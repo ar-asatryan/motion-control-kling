@@ -195,7 +195,11 @@ function StorageForm({ settings }: { settings: PublicSettings }) {
   };
 
   return (
-    <Card title="Cloud storage (S3-compatible)" subtitle="Kling downloads the motion video from a URL, so local uploads are staged in a bucket (temporary files are deleted after each job). Works with AWS S3, Cloudflare R2, MinIO, Backblaze B2.">
+    <Card title="Cloud storage (S3-compatible, optional)" subtitle={settings.uploads.via === 's3'
+      ? 'Uploads are staged in this bucket for Kling to download; temporary files are deleted after each job.'
+      : settings.uploads.tunnel.installed && settings.uploads.tunnel.enabled
+        ? 'Not required: without a bucket, uploads are shared with Kling through a private, temporary Cloudflare tunnel while each job runs. A bucket is more robust for heavy use. Works with AWS S3, Cloudflare R2, MinIO, Backblaze B2.'
+        : 'Kling downloads the motion video from a link. Configure a bucket here — or skip it and install cloudflared (brew install cloudflared) to share uploads through a temporary private link instead.'}>
       <form className="stack" onSubmit={submit}>
         <div className="grid-2">
           <Field label="Endpoint" hint="Leave empty for AWS S3. R2: https://<account>.r2.cloudflarestorage.com">

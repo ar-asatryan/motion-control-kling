@@ -11,7 +11,7 @@ Replace the performer in any video with your own character.
 
 ## Quick start
 
-Prerequisites: Node ≥ 22 and ffmpeg (`brew install ffmpeg`).
+Prerequisites: Node ≥ 22, ffmpeg and cloudflared (`brew install ffmpeg cloudflared`).
 
 ```bash
 npm install
@@ -35,7 +35,7 @@ cp .env.example .env        # optional: you can also enter keys in Settings
 In the app, open **Settings** and add:
 1. **Kling API key**. Required.
 2. **Meshy API key**. Optional; needed only for AI character design.
-3. **S3-compatible storage**. Required for *uploaded* videos, because Kling only fetches the motion video by URL. Cloudflare R2, AWS S3, MinIO and Backblaze B2 all work. Without storage you can still submit a public video **URL**.
+3. **Storage: nothing to configure** if `cloudflared` is installed. Kling only fetches the motion video by URL. Without a bucket, an uploaded video stays on your machine and is shared with Kling through a temporary, private Cloudflare tunnel, using a random link that expires and is revoked when the job finishes. For heavy use you can configure an **S3-compatible bucket** instead (Cloudflare R2, AWS S3, MinIO or Backblaze B2). A bucket always takes priority. You can also submit a public video **URL**.
 
 ---
 
@@ -56,7 +56,8 @@ In the app, open **Settings** and add:
 │    ├─ Job / Character       (aggregates with an explicit state machine)
 │    ├─ KlingClient / MeshyClient ◄─ HttpClient (auth, retries, timeouts)
 │    ├─ MediaProcessor / FFmpegToolchain (probe + conform media to Kling limits)
-│    ├─ S3AssetStorage        (implements AssetStorage)
+│    ├─ AssetStorageRouter    (S3AssetStorage, else TunnelAssetStorage:
+│    │                          FileShareServer + CloudflaredTunnel)
 │    └─ JobRepository / CharacterRepository ◄─ JsonFileRepository (atomic writes)
 └───────────────────────────────────────────────────┘
 ```
@@ -73,7 +74,7 @@ any active stage → failed | cancelled        failed | cancelled → queued (re
 | --- | --- | --- |
 | `preparing_character` | Image rescaled to at least 300 px, padded into the 1:2.5–2.5:1 aspect range, alpha flattened, exported as JPEG | `characterImagePath` |
 | `preparing_video` | Probe; enforce the 3 s minimum; trim to 10 s / 30 s depending on orientation; scale into 340–3850 px; H.264 MP4 under 100 MB. Compliant URLs pass through untouched | `motionVideoPath` / `motionVideoUrl` |
-| `uploading_assets` | Upload to the bucket and presign. The image goes inline as base64 when no storage is configured | `motionVideoUrl`, `characterImageRef` |
+| `uploading_assets` | Upload to the bucket and presign, or share through the tunnel. Without a bucket the image goes inline as base64. Dead tunnel links (after a restart) are re-shared | `motionVideoUrl`, `characterImageRef` |
 | `submitting` | `POST /motion-control/kling-3.0` with an idempotent `external_task_id` | `klingTaskId` |
 | `generating` | Poll `GET /tasks` and show progress | `resultUrl` |
 | `downloading` | Stream the result to disk (Kling keeps results for only 30 days) | `outputPath` |

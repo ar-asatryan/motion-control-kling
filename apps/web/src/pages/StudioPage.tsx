@@ -35,8 +35,23 @@ export function StudioPage() {
   const selected = characters.find((c) => c.id === characterId);
   const hasVideo = videoMode === 'file' ? Boolean(videoFile) : /^https?:\/\/.+/.test(videoUrl);
   const klingReady = settings?.kling.apiKey.isSet ?? false;
-  const storageReady = settings?.storage.isConfigured ?? false;
-  const needsStorage = videoMode === 'file' && !storageReady;
+  const uploadsVia = settings?.uploads.via ?? 'none';
+  const needsStorage = videoMode === 'file' && uploadsVia === 'none';
+  const [recheckingUploads, setRecheckingUploads] = useState(false);
+
+  const recheckUploads = async () => {
+    setRecheckingUploads(true);
+    try {
+      const next = await api.getSettings();
+      store.setSettings(next);
+      if (next.uploads.via === 'none') store.toast('error', 'Still not found. Install cloudflared, then check again.');
+      else store.toast('success', 'Uploads are ready');
+    } catch (error) {
+      store.toast('error', (error as Error).message);
+    } finally {
+      setRecheckingUploads(false);
+    }
+  };
   const canSubmit = hasVideo && selected?.status === 'ready' && klingReady && !needsStorage && uploadProgress === undefined;
 
   const trimmedWarning = videoDuration !== undefined && videoDuration > MAX_SECONDS[orientation];
@@ -95,7 +110,17 @@ export function StudioPage() {
       {settings && (!klingReady || needsStorage) && (
         <div className="banner">
           {!klingReady && <p>Kling API key is missing — add it in <a href="#/settings">Settings</a>.</p>}
-          {needsStorage && <p>Local video uploads need S3-compatible storage (Kling fetches the video by URL). Configure it in <a href="#/settings">Settings</a>, or use a video URL.</p>}
+          {needsStorage && (
+            <div className="banner__row">
+              <p>
+                Kling downloads the video from a link, so uploads need a way to share it. Easiest: install <code>cloudflared</code> by running{' '}
+                <code>brew install cloudflared</code> in Terminal — no account needed. Alternatively configure a bucket in <a href="#/settings">Settings</a>, or use a video URL.
+              </p>
+              <button className="btn btn--sm" onClick={recheckUploads} disabled={recheckingUploads}>
+                {recheckingUploads ? 'Checking…' : 'Check again'}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -190,6 +215,14 @@ export function StudioPage() {
               <dd>{selected?.name ?? '—'}</dd>
               <dt>Output</dt>
               <dd>{resolution} · {audio === 'original' ? 'with audio' : 'muted'}</dd>
+              {videoMode === 'file' && uploadsVia !== 'none' && (
+                <>
+                  <dt>Sharing</dt>
+                  <dd title={uploadsVia === 'tunnel' ? 'The video stays on this computer and is shared with Kling through a private, expiring link while the job runs.' : undefined}>
+                    {uploadsVia === 'tunnel' ? 'Private temporary link' : 'Your bucket'}
+                  </dd>
+                </>
+              )}
             </dl>
             {selected?.status === 'ready' && <img className="summary__image" src={api.characterImageUrl(selected)} alt="" />}
             {uploadProgress !== undefined && (

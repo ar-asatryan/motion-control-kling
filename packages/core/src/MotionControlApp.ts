@@ -22,7 +22,10 @@ import { CharacterService } from './services/CharacterService.js';
 import { AppEventBus } from './services/events.js';
 import { JobScheduler } from './services/JobScheduler.js';
 import { JobService } from './services/JobService.js';
+import type { PublicSettings } from './config/ConfigManager.js';
+import { AssetStorageRouter } from './storage/AssetStorageRouter.js';
 import { S3AssetStorage } from './storage/S3AssetStorage.js';
+import { TunnelAssetStorage } from './storage/TunnelAssetStorage.js';
 
 export interface DiagnosticCheck {
   ok: boolean;
@@ -54,7 +57,7 @@ export class MotionControlApp {
   readonly uploadsDir: string;
 
   private readonly scheduler: JobScheduler;
-  private readonly storage: S3AssetStorage;
+  private readonly storage: AssetStorageRouter;
   private readonly ffmpeg: FFmpegToolchain;
   private readonly kling: KlingClient;
   private readonly meshy: MeshyClient;
@@ -73,7 +76,11 @@ export class MotionControlApp {
     const media = new MediaProcessor(this.ffmpeg, () => cfg().media, logger);
     this.kling = new KlingClient(() => cfg().kling, logger);
     this.meshy = new MeshyClient(() => cfg().meshy, logger);
-    this.storage = new S3AssetStorage(() => cfg().storage, logger);
+    this.storage = new AssetStorageRouter(
+      new S3AssetStorage(() => cfg().storage, logger),
+      new TunnelAssetStorage(() => cfg().tunnel, logger),
+      () => cfg().tunnel.enabled,
+    );
 
     const pipeline = new MotionControlPipeline([
       new PrepareCharacterStep(characterRepo, media),
@@ -90,7 +97,7 @@ export class MotionControlApp {
     this.characters = new CharacterService(characterRepo, jobRepo, this.meshy, media, this.events, logger.child({ scope: 'characters' }));
 
     config.on('changed', () => {
-      this.events.emit('settings.updated', config.toPublic());
+      this.events.emit('settings.updated', this.publicSettings());
       this.scheduler.pump();
     });
   }
@@ -119,9 +126,15 @@ export class MotionControlApp {
     this.logger.info('Motion Control engine started', { dataDir: this.dataDir });
   }
 
+  /** Settings for clients: config (secrets masked) plus live upload capability. */
+  publicSettings(): PublicSettings {
+    return { ...this.config.toPublic(), uploads: this.storage.status };
+  }
+
   async stop(): Promise<void> {
     this.characters.shutdown();
     await this.scheduler.shutdown();
+    await this.storage.close();
     this.logger.info('Motion Control engine stopped');
   }
 
@@ -150,12 +163,14 @@ export class MotionControlApp {
       .catch((e: Error): DiagnosticCheck => ({ ok: false, detail: e.message }));
 
     let storage: DiagnosticCheck;
-    if (!this.storage.isConfigured) {
-      storage = { ok: false, detail: 'Not configured — only video URLs can be processed' };
+    const via = this.storage.status.via;
+    if (via === 'none') {
+      storage = { ok: false, detail: 'No upload method — install cloudflared or configure a bucket; until then only video URLs work' };
     } else {
+      const okDetail = via === 's3' ? `Bucket "${this.config.get().storage.bucket}" reachable` : 'Cloudflare tunnel (cloudflared found) — no bucket needed';
       storage = await this.storage
         .check()
-        .then((): DiagnosticCheck => ({ ok: true, detail: `Bucket "${this.config.get().storage.bucket}" reachable` }))
+        .then((): DiagnosticCheck => ({ ok: true, detail: okDetail }))
         .catch((e: Error): DiagnosticCheck => ({ ok: false, detail: e.message }));
     }
 

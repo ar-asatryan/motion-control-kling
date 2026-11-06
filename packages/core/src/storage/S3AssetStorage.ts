@@ -68,6 +68,11 @@ export class S3AssetStorage implements AssetStorage {
     }
   }
 
+  /** Presigned/public bucket URLs survive restarts; expiry is tracked by the caller. */
+  isUrlUsable(_url: string): boolean {
+    return true;
+  }
+
   async check(): Promise<void> {
     try {
       await this.getClient().send(new HeadBucketCommand({ Bucket: this.config().bucket }));

@@ -9,6 +9,7 @@ import { MediaProcessor } from '../media/MediaProcessor.js';
 import { KlingClient } from '../providers/kling/KlingClient.js';
 import type { CharacterRepository } from '../repositories/repositories.js';
 import type { AssetStorage } from '../storage/AssetStorage.js';
+import type { AssetStorageRouter } from '../storage/AssetStorageRouter.js';
 import { PipelineStep, type StepContext } from './PipelineStep.js';
 
 /** Presigned URLs must stay valid long enough for Kling to fetch them. */
@@ -99,13 +100,15 @@ export class PrepareVideoStep extends PipelineStep {
 export class UploadAssetsStep extends PipelineStep {
   readonly stage = 'uploading_assets' as const;
 
-  constructor(private readonly storage: AssetStorage) {
+  constructor(private readonly storage: AssetStorageRouter) {
     super();
   }
 
   async isComplete(job: Job): Promise<boolean> {
     const a = job.artifacts;
-    return Boolean(a.characterImageRef && a.motionVideoUrl && !UploadAssetsStep.isExpiring(a.motionVideoUrlExpiresAt));
+    // Once Kling accepted the task it already has the media; never re-publish.
+    if (a.klingTaskId) return true;
+    return Boolean(a.characterImageRef && this.isImageRefUsable(a.characterImageRef) && a.motionVideoUrl && this.isVideoUrlUsable(a.motionVideoUrl, a.motionVideoUrlExpiresAt));
   }
 
   async execute({ job, signal, checkpoint }: StepContext): Promise<void> {
@@ -113,7 +116,7 @@ export class UploadAssetsStep extends PipelineStep {
     const prefix = `${job.id}/a${job.attempt}`;
     const remoteKeys = [...(a.remoteKeys ?? [])];
 
-    if (!a.motionVideoUrl || UploadAssetsStep.isExpiring(a.motionVideoUrlExpiresAt)) {
+    if (!a.motionVideoUrl || !this.isVideoUrlUsable(a.motionVideoUrl, a.motionVideoUrlExpiresAt)) {
       if (!a.motionVideoPath) throw new ValidationError('No prepared motion video to upload');
       job.reportProgress(0.1, 'Uploading motion video');
       await checkpoint();
@@ -123,18 +126,26 @@ export class UploadAssetsStep extends PipelineStep {
     }
 
     if (!a.characterImagePath) throw new ValidationError('No prepared character image');
-    if (this.storage.isConfigured) {
+    if (this.storage.hostsImages) {
       job.reportProgress(0.7, 'Uploading character image');
       await checkpoint();
       const asset = await this.storage.upload(a.characterImagePath, `${prefix}/character.jpg`, 'image/jpeg', signal);
       remoteKeys.push(asset.key);
       job.setArtifacts({ characterImageRef: asset.url, remoteKeys });
     } else {
-      job.log('info', 'Storage not configured — character image will be sent inline (base64)');
+      job.log('info', 'Character image will be sent inline (base64)');
       job.setArtifacts({ characterImageRef: 'base64' });
     }
     job.reportProgress(1);
     await checkpoint();
+  }
+
+  private isVideoUrlUsable(url: string, expiresAt?: number): boolean {
+    return !UploadAssetsStep.isExpiring(expiresAt) && this.storage.isUrlUsable(url);
+  }
+
+  private isImageRefUsable(ref: string): boolean {
+    return ref === 'base64' || this.storage.isUrlUsable(ref);
   }
 
   private static isExpiring(expiresAt?: number): boolean {
