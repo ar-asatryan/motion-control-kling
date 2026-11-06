@@ -301,12 +301,8 @@ export class FinalizeStep extends PipelineStep {
     await this.media.extractPoster(output, workspace.poster, signal);
     job.setArtifacts({ outputInfo: info, posterPath: workspace.poster });
 
-    const keys = job.artifacts.remoteKeys ?? [];
-    if (keys.length) {
-      await Promise.all(keys.map((k) => this.storage.remove(k)));
-      logger.debug('Removed temporary remote assets', { count: keys.length });
-      job.setArtifacts({ remoteKeys: [] });
-    }
+    const removed = await releaseRemoteAssets(job, this.storage);
+    if (removed) logger.debug('Removed temporary remote assets', { count: removed });
     job.reportProgress(1);
     await checkpoint();
   }
@@ -315,4 +311,16 @@ export class FinalizeStep extends PipelineStep {
 function formatElapsed(ms: number): string {
   const s = Math.floor(ms / 1000);
   return s >= 60 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` : `${s}s`;
+}
+
+/**
+ * Deletes/revokes every temporary copy published for Kling (bucket objects or
+ * tunnel links). Called after success and when a job fails or is cancelled.
+ */
+export async function releaseRemoteAssets(job: Job, storage: AssetStorage): Promise<number> {
+  const keys = job.artifacts.remoteKeys ?? [];
+  if (!keys.length) return 0;
+  await Promise.all(keys.map((k) => storage.remove(k)));
+  job.setArtifacts({ remoteKeys: [] });
+  return keys.length;
 }

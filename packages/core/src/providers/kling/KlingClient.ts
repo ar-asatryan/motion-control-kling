@@ -99,7 +99,7 @@ export class KlingClient extends HttpClient {
       await options.onPoll?.(task, elapsed);
       if (task.status === 'succeeded') return task;
       if (task.status === 'failed') {
-        throw new ProviderError('kling', `Kling generation failed: ${task.message || 'no reason given'}`, {
+        throw new ProviderError('kling', `Kling generation failed: ${KlingClient.explainFailure(task.message)}`, {
           details: { taskId },
         });
       }
@@ -141,5 +141,14 @@ export class KlingClient extends HttpClient {
         watermark_info: { enabled: false },
       },
     };
+  }
+
+  /** Adds what to change to Kling's terse rejection reasons. */
+  static explainFailure(message?: string): string {
+    if (!message) return 'no reason given';
+    if (/character.*invalid|invalid.*character|no (person|human)|human.*not.*detect/i.test(message)) {
+      return `${message} — Kling needs one clearly visible person: head, shoulders and upper body in both the character image and the first frame of the video. Face close-ups and selfies are rejected; use a wider shot.`;
+    }
+    return message;
   }
 }

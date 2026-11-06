@@ -90,7 +90,7 @@ export class MotionControlApp {
       new AwaitGenerationStep(this.kling, () => cfg().pipeline),
       new DownloadResultStep(),
       new FinalizeStep(media, this.storage),
-    ]);
+    ], this.storage);
 
     this.scheduler = new JobScheduler(jobRepo, pipeline, this.events, () => cfg().pipeline.maxConcurrentJobs, logger);
     this.jobs = new JobService(jobRepo, characterRepo, this.scheduler, this.events, logger.child({ scope: 'jobs' }));

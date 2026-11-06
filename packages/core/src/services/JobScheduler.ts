@@ -109,6 +109,7 @@ export class JobScheduler {
         job.fail(error);
         log.error('Job failed', { code: error.code, error: error.message });
       }
+      await this.pipeline.release(job).catch((e: Error) => log.warn('Could not release temporary assets', { error: e.message }));
       await this.persist(job);
     }
   }
