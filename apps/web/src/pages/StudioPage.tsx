@@ -41,17 +41,20 @@ export function StudioPage() {
 
   const recheckUploads = async () => {
     setRecheckingUploads(true);
-    try {
-      const next = await api.getSettings();
-      store.setSettings(next);
-      if (next.uploads.via === 'none') store.toast('error', 'Still not found. Install cloudflared, then check again.');
-      else store.toast('success', 'Uploads are ready');
-    } catch (error) {
-      store.toast('error', (error as Error).message);
-    } finally {
-      setRecheckingUploads(false);
-    }
+    const next = await store.refreshSettings();
+    setRecheckingUploads(false);
+    if (!next) store.toast('error', 'Could not reach the engine.');
+    else if (next.uploads.via === 'none') store.toast('error', 'Still not found. Install cloudflared, then check again.');
+    else store.toast('success', 'Uploads are ready');
   };
+
+  // While uploads are blocked, keep checking so installing cloudflared unblocks the button by itself.
+  const uploadsBlocked = uploadsVia === 'none';
+  useEffect(() => {
+    if (!uploadsBlocked) return;
+    const timer = setInterval(() => void store.refreshSettings(), 4_000);
+    return () => clearInterval(timer);
+  }, [uploadsBlocked]);
   const canSubmit = hasVideo && selected?.status === 'ready' && klingReady && !needsStorage && uploadProgress === undefined;
 
   const trimmedWarning = videoDuration !== undefined && videoDuration > MAX_SECONDS[orientation];

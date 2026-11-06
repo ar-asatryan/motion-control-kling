@@ -63,6 +63,24 @@ export class AppStore {
     this.on(source, 'character.updated', (c) => this.upsert('characters', c));
     this.on(source, 'character.deleted', ({ id }) => this.set({ characters: this.state.characters.filter((c) => c.id !== id) }));
     this.on(source, 'settings.updated', (settings) => this.set({ settings }));
+
+    // Settings include machine state the server cannot push (e.g. a tool the
+    // user just installed), so re-check whenever the user comes back to the app.
+    window.addEventListener('focus', () => void this.refreshSettings());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') void this.refreshSettings();
+    });
+  }
+
+  /** Silently re-reads settings; returns the fresh value (or undefined on failure). */
+  async refreshSettings(): Promise<PublicSettings | undefined> {
+    try {
+      const settings = await this.client.getSettings();
+      this.set({ settings });
+      return settings;
+    } catch {
+      return undefined;
+    }
   }
 
   async refresh(): Promise<void> {
