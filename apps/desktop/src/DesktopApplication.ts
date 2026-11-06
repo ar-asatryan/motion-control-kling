@@ -25,18 +25,33 @@ export class DesktopApplication {
   private serverUrl?: string;
   private shuttingDown = false;
 
+  /**
+   * Dev mode (`npm run dev:desktop`): the UI is served by the Vite dev server
+   * (hot module replacement) instead of the built bundle, and the API listens
+   * on a fixed port that Vite proxies `/api` to.
+   */
+  private readonly devServerUrl = process.env.VMC_DEV_SERVER_URL;
+  private readonly apiPort = Number(process.env.VMC_DESKTOP_API_PORT ?? 0);
+
+  private get uiUrl(): string | undefined {
+    return this.devServerUrl ?? this.serverUrl;
+  }
+
   start(): void {
+    app.setName('Motion Control Studio');
+    // Dev mode gets its own profile (data + single-instance lock) so it can run
+    // next to the regular app without two engines writing the same files.
+    if (this.devServerUrl) app.setPath('userData', `${app.getPath('userData')} (Dev)`);
     if (!app.requestSingleInstanceLock()) {
       app.quit();
       return;
     }
-    app.setName('Motion Control Studio');
     app.on('second-instance', () => this.focusWindow());
     app.on('window-all-closed', () => {
       if (process.platform !== 'darwin') app.quit();
     });
     app.on('activate', () => {
-      if (!BrowserWindow.getAllWindows().length && this.serverUrl) this.createWindow(this.serverUrl);
+      if (!BrowserWindow.getAllWindows().length && this.uiUrl) this.createWindow(this.uiUrl);
     });
     // Ctrl+C in the launching terminal should quit just like ⌘Q.
     for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => app.quit());
@@ -64,13 +79,15 @@ export class DesktopApplication {
     this.engine = await MotionControlApp.create({ dataDir });
     this.server = new ApiServer(this.engine, {
       host: '127.0.0.1',
-      port: 0, // random free port — never collides with the web version
+      // Random free port in production so it never collides with the web version.
+      port: this.apiPort,
       webDistDir: path.resolve(here, '../../web/dist'),
     });
     this.serverUrl = await this.server.listen();
     await this.engine.start();
     this.registerIpc();
-    this.createWindow(this.serverUrl);
+    if (this.devServerUrl) this.engine.logger.info(`Dev mode: loading UI from ${this.devServerUrl}`);
+    this.createWindow(this.uiUrl ?? this.serverUrl);
   }
 
   private createWindow(url: string): void {

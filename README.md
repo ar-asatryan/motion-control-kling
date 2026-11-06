@@ -22,7 +22,15 @@ cp .env.example .env        # optional: you can also enter keys in Settings
 | --- | --- | --- |
 | **Desktop app** | `npm run desktop` | A native window opens |
 | **Web app** | `npm run web` | Open http://127.0.0.1:8787 |
-| **Development** (hot reload) | `npm run dev` | Open http://localhost:5173 |
+| **Web, auto-reload** | `npm run dev` | Open http://localhost:5173 |
+| **Desktop, auto-reload** | `npm run dev:desktop` | A native window opens |
+
+**Auto-reload (dev mode).**
+- **UI changes** (`apps/web`) hot-reload in place, so the page keeps its state.
+- **Changes to engine, server or desktop code, or to `.env`,** restart the backend automatically. For desktop, that means the Electron app restarts.
+- Running jobs are checkpointed and resume after a restart.
+- Desktop dev mode keeps its data separate from the regular desktop app, in `~/Library/Application Support/Motion Control Studio (Dev)`, so the two can run side by side.
+- Web and desktop dev modes use different ports (5173/8787 and 5174/8788), so they can run together too.
 
 In the app, open **Settings** and add:
 1. **Kling API key**. Required.
