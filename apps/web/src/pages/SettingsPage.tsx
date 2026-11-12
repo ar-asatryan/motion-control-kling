@@ -100,6 +100,7 @@ function ProvidersForm({ settings }: { settings: PublicSettings }) {
   const [klingPath, setKlingPath] = useState(settings.kling.motionControlPath);
   const [meshyModel, setMeshyModel] = useState(settings.meshy.imageModel);
   const [concurrency, setConcurrency] = useState(settings.pipeline.maxConcurrentJobs);
+  const [encoders, setEncoders] = useState(settings.pipeline.encoderWorkers);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -107,7 +108,7 @@ function ProvidersForm({ settings }: { settings: PublicSettings }) {
       {
         kling: { ...(klingKey ? { apiKey: klingKey } : {}), baseUrl: klingBase, motionControlPath: klingPath },
         meshy: { ...(meshyKey ? { apiKey: meshyKey } : {}), imageModel: meshyModel },
-        pipeline: { maxConcurrentJobs: concurrency },
+        pipeline: { maxConcurrentJobs: concurrency, encoderWorkers: encoders },
       },
       'Provider settings saved',
     );
@@ -140,8 +141,11 @@ function ProvidersForm({ settings }: { settings: PublicSettings }) {
               ))}
             </select>
           </Field>
-          <Field label="Parallel jobs" hint="Keep within your Kling concurrency quota.">
-            <input type="number" min={1} max={16} value={concurrency} onChange={(e) => setConcurrency(Number(e.target.value))} />
+          <Field label="Jobs running at once" hint="Jobs start right away and wait on Kling side by side. When Kling is at your plan's parallel-task limit, a job waits for a free slot instead of failing.">
+            <input type="number" min={1} max={32} value={concurrency} onChange={(e) => setConcurrency(Number(e.target.value))} />
+          </Field>
+          <Field label="Video encodes at once" hint={`ffmpeg work (preparing, stitching) shared by all jobs. 0 = automatic (${settings.pipeline.encoderWorkersAuto} on this computer).`}>
+            <input type="number" min={0} max={16} value={encoders} onChange={(e) => setEncoders(Number(e.target.value))} />
           </Field>
         </div>
         <div className="row row--end">

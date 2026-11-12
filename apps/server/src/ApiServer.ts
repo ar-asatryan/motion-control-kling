@@ -9,6 +9,7 @@ import { AppError, type MotionControlApp } from '@vmc/core';
 import { registerCharacterRoutes } from './routes/characters.js';
 import { registerEventRoutes } from './routes/events.js';
 import { registerJobRoutes } from './routes/jobs.js';
+import { registerLocationRoutes } from './routes/locations.js';
 import { registerSystemRoutes } from './routes/system.js';
 
 export interface ApiServerOptions {
@@ -76,7 +77,8 @@ export class ApiServer {
     }
 
     await f.register(multipart, {
-      limits: { fileSize: this.app.config.get().server.maxUploadBytes, files: 1, fields: 20 },
+      // Routes cap their own file count (readMultipart's maxFiles); edits take up to 10 images.
+      limits: { fileSize: this.app.config.get().server.maxUploadBytes, files: 120, fields: 20 },
     });
 
     // Media files are served from the data directory via reply.sendFile (range requests supported).
@@ -93,6 +95,7 @@ export class ApiServer {
         registerSystemRoutes(api, this.app);
         registerJobRoutes(api, this.app);
         registerCharacterRoutes(api, this.app);
+        registerLocationRoutes(api, this.app);
         registerEventRoutes(api, this.app);
       },
       { prefix: '/api' },

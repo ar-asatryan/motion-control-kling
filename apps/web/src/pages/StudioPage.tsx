@@ -1,21 +1,30 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { ReplaceTarget } from '@vmc/core';
 import { api, type CreateJobForm } from '../api/ApiClient';
 import { CharacterTile } from '../components/CharacterPicker';
-import { GenerateCharacterForm } from '../components/GenerateCharacterForm';
+import { LocationPicker } from '../components/LocationPicker';
+import { CharacterCreator } from '../components/CharacterCreator';
+import { PersonPicker, positionLabel } from '../components/PersonPicker';
+import { STUDIO_PROMPT_MAX, StudioPrompt } from '../components/StudioPrompt';
 import { Card, DropZone, Field, Icon, ProgressBar, Segmented } from '../components/ui';
 import { bytes } from '../format';
 import { store, useAppStore } from '../state/AppStore';
+import { useDraft } from '../state/drafts';
 import { navigate } from '../state/router';
 
 const MAX_SECONDS = { image: 10, video: 30 } as const;
+/** Replacing one person: Kling edits ≤15 s per task; the app processes up to 30 s. */
+const REPLACE_MAX_SECONDS = 30;
 
 type VideoMode = 'file' | 'url';
+/** `all`: the character takes over the performer (Motion Control). `one`: swap one person, keep the others. */
+type ReplaceMode = 'all' | 'one';
 
 interface Blocker {
   key: string;
   message: string;
   /** Studio step to highlight and scroll to. */
-  step?: 1 | 2 | 3;
+  step?: 1 | 2 | 3 | 4;
   fix?: { label: string; href: string };
 }
 
@@ -28,17 +37,34 @@ export function StudioPage() {
   const characters = useAppStore((s) => s.characters);
   const settings = useAppStore((s) => s.settings);
 
-  const [videoMode, setVideoMode] = useState<VideoMode>('file');
-  const [videoFile, setVideoFile] = useState<File>();
-  const [videoUrl, setVideoUrl] = useState('');
+  // Settings handed over from elsewhere: a job's "Open in Studio with these settings", or a location's "Use in Studio".
+  const [pre] = useState(() => store.pendingStudio);
+  const [videoMode, setVideoMode] = useState<VideoMode>(pre?.videoUrl ? 'url' : 'file');
+  const [videoFile, setVideoFile] = useState<File | undefined>(pre?.video);
+  const [videoUrl, setVideoUrl] = useState(pre?.videoUrl ?? '');
   const [videoDuration, setVideoDuration] = useState<number>();
   const [characterMode, setCharacterMode] = useState<CharacterMode>('library');
-  const [characterId, setCharacterId] = useState<string>();
-  const [prompt, setPrompt] = useState('');
-  const [orientation, setOrientation] = useState<CreateJobForm['orientation']>('video');
-  const [resolution, setResolution] = useState<CreateJobForm['resolution']>('1080p');
-  const [audio, setAudio] = useState<CreateJobForm['audio']>('original');
-  const [background, setBackground] = useState<CreateJobForm['background']>('video');
+  const [characterId, setCharacterId] = useState<string | undefined>(() => (pre?.characterId && characters.some((c) => c.id === pre.characterId) ? pre.characterId : undefined));
+  // The prompt is the heart of the page: kept while the user looks elsewhere, and across restarts.
+  const [prompt, setPrompt] = useDraft('studio:prompt', '', { persist: true });
+  const [orientation, setOrientation] = useState<CreateJobForm['orientation']>(pre?.orientation ?? 'video');
+  const [resolution, setResolution] = useState<CreateJobForm['resolution']>(pre?.resolution ?? '1080p');
+  const [audio, setAudio] = useState<CreateJobForm['audio']>(pre?.audio ?? 'original');
+  const [background, setBackground] = useState<CreateJobForm['background']>(() => (store.pendingLocationId ? 'location' : pre?.background ?? 'video'));
+  const [locationId, setLocationId] = useState<string | undefined>(() => store.pendingLocationId ?? pre?.locationId);
+  const [locationViewIds, setLocationViewIds] = useState<string[]>([]);
+  useEffect(() => {
+    if (pre?.prompt !== undefined) setPrompt(pre.prompt);
+    store.pendingLocationId = undefined;
+    store.pendingStudio = undefined;
+    if (pre?.source === 'character') store.toast('info', 'Character selected. Add a video and describe the result.');
+    else if (pre) store.toast('info', pre.replaceOne ? 'Settings copied from the job. Pick the person to replace in the new video.' : 'Settings copied from the job.');
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const location = useAppStore((s) => s.locations.find((l) => l.id === locationId && l.status === 'ready'));
+  const locationView = location?.views.find((v) => v.id === locationViewIds[0]);
+  const [replaceMode, setReplaceMode] = useState<ReplaceMode>(pre?.replaceOne ? 'one' : 'all');
+  const [target, setTarget] = useState<ReplaceTarget>();
+  const pickOne = replaceMode === 'one';
   const meshyReady = settings?.meshy.apiKey.isSet ?? false;
   const [uploadProgress, setUploadProgress] = useState<number>();
   const [uploadingCharacter, setUploadingCharacter] = useState(false);
@@ -69,7 +95,9 @@ export function StudioPage() {
     const timer = setInterval(() => void store.refreshSettings(), 4_000);
     return () => clearInterval(timer);
   }, [uploadsBlocked]);
-  const trimmedWarning = videoDuration !== undefined && videoDuration > MAX_SECONDS[orientation];
+  const maxSeconds = pickOne ? REPLACE_MAX_SECONDS : MAX_SECONDS[orientation];
+  const trimmedWarning = videoDuration !== undefined && videoDuration > maxSeconds;
+  const parts = pickOne && videoDuration ? Math.ceil(Math.min(videoDuration, REPLACE_MAX_SECONDS) / 15 - 1e-6) : 1;
   const tooShort = videoDuration !== undefined && videoDuration < 3;
   const uploading = uploadProgress !== undefined;
 
@@ -81,7 +109,11 @@ export function StudioPage() {
   if (videoMode === 'url' && !hasVideo) blockers.push({ key: 'video', step: 1, message: 'Enter a video URL that starts with http:// or https://.' });
   if (hasVideo && tooShort) blockers.push({ key: 'short', step: 1, message: `The video is ${videoDuration!.toFixed(1)} s long; Kling needs at least 3 s.` });
   if (needsStorage) blockers.push({ key: 'uploads', step: 1, message: 'Uploaded videos need cloudflared (run “brew install cloudflared” in Terminal), a storage bucket in Settings, or a video URL instead.' });
-  if (background === 'video' && !meshyReady) blockers.push({ key: 'background', step: 3, message: 'Keeping the video’s background needs a Meshy API key (it places your character into the scene). Add it in Settings, or set Background to “Character photo”.', fix: { label: 'Open Settings', href: '#/settings' } });
+  if (pickOne && hasVideo && !target) blockers.push({ key: 'target', step: 1, message: 'Mark the person to replace: drag a box around them on the video.' });
+  if (!pickOne && background === 'location' && !meshyReady) blockers.push({ key: 'background', step: 4, message: 'Placing your character into a 3D location uses Meshy. Add a Meshy API key in Settings.', fix: { label: 'Open Settings', href: '#/settings' } });
+  if (!pickOne && background === 'location' && !locationView) blockers.push({ key: 'location', step: 4, message: 'Choose the 3D location (and the view) to set the video in.' });
+  if (!pickOne && background === 'video' && !meshyReady) blockers.push({ key: 'background', step: 4, message: 'Keeping the video’s background needs a Meshy API key (it places your character into the scene). Add it in Settings, or set Background to “Character photo”.', fix: { label: 'Open Settings', href: '#/settings' } });
+  if (prompt.length > STUDIO_PROMPT_MAX) blockers.push({ key: 'prompt', step: 3, message: `The prompt is ${prompt.length - STUDIO_PROMPT_MAX} characters too long; shorten it.` });
   if (!selected) blockers.push({ key: 'character', step: 2, message: 'Choose a character.' });
   else if (selected.status === 'generating') blockers.push({ key: 'character', step: 2, message: `“${selected.name}” is still being generated; wait for it to finish.` });
   else if (selected.status !== 'ready') blockers.push({ key: 'character', step: 2, message: `“${selected.name}” is not usable (generation failed); pick another character.` });
@@ -128,11 +160,14 @@ export function StudioPage() {
           resolution,
           audio,
           background,
+          target: pickOne ? target : undefined,
+          ...(!pickOne && background === 'location' && locationView ? { locationId: location!.id, locationViewId: locationView.id } : {}),
         },
         setUploadProgress,
       );
       store.upsert('jobs', job);
       store.toast('success', 'Job started');
+      setPrompt('');
       navigate({ name: 'job', id: job.id });
     } catch (error) {
       setSubmitError((error as Error).message);
@@ -145,8 +180,8 @@ export function StudioPage() {
     <div className="page">
       <header className="page__header">
         <div>
-          <h1>New motion transfer</h1>
-          <p className="muted">Replace the performer in a video with your character — Kling Motion Control keeps every move.</p>
+          <h1>New video</h1>
+          <p className="muted">Your character replaces the person in a video and keeps every move. Three things shape the result: the motion video, the character, and your prompt.</p>
         </div>
       </header>
 
@@ -167,9 +202,9 @@ export function StudioPage() {
         </div>
       )}
 
-      <div className="studio">
-        <div className="studio__main">
-          <Card step={1} id="step-1" invalid={stepInvalid(1)} title="Motion reference video" subtitle="One person, full body visible, single continuous shot, 3–30 s." actions={
+      <div className="studio-trio">
+
+          <Card step={1} id="step-1" invalid={stepInvalid(1)} title="Input video" subtitle={pickOne ? 'Any number of people · single continuous shot · 3–30 s' : 'One person, full body visible, single continuous shot, 3–30 s.'} actions={
             <Segmented<VideoMode> value={videoMode} onChange={(m) => { setVideoMode(m); setVideoDuration(undefined); }} options={[{ value: 'file', label: 'Upload' }, { value: 'url', label: 'URL' }]} />
           }>
             {videoMode === 'file' ? (
@@ -194,29 +229,63 @@ export function StudioPage() {
                 <input type="url" value={videoUrl} onChange={(e) => setVideoUrl(e.target.value)} placeholder="https://…/dance.mp4" />
               </Field>
             )}
-            {previewUrl && (
+            {hasVideo && (
+              <div className="replace-mode">
+                <span className="field__label">Who to replace</span>
+                <Segmented<ReplaceMode>
+                  value={replaceMode}
+                  onChange={setReplaceMode}
+                  options={[
+                    { value: 'all', label: 'The performer', hint: 'Kling Motion Control: the character takes over the main person' },
+                    { value: 'one', label: 'One person I pick', hint: 'Kling video edit: swap one person, everyone else stays as they are' },
+                  ]}
+                />
+                <span className="muted replace-mode__hint">
+                  {pickOne
+                    ? 'Only the person you mark is swapped for your character; everyone else, their movements and the scene stay untouched.'
+                    : 'Best for single-person videos. With several people, Kling follows the largest one and re-renders the scene.'}
+                </span>
+              </div>
+            )}
+            {previewUrl && pickOne && <PersonPicker src={previewUrl} value={target} onChange={setTarget} onDuration={setVideoDuration} />}
+            {previewUrl && pickOne && target && (
+              <Field label="Describe them (optional)" hint="Helps Kling tell people apart, e.g. “man in the red jacket”">
+                <input value={target.description ?? ''} maxLength={200} onChange={(e) => setTarget({ ...target, description: e.target.value })} placeholder="woman in the white dress" />
+              </Field>
+            )}
+            {previewUrl && !pickOne && (
               <video className="preview" src={previewUrl} controls muted playsInline onLoadedMetadata={(e) => setVideoDuration(e.currentTarget.duration)} />
             )}
+            {pickOne && !previewUrl && hasVideo && <p className="warn">This URL can’t be previewed here, so a person can’t be marked on it. Download the video and upload it instead.</p>}
             {tooShort && <p className="warn">This clip is shorter than 3 s — Kling needs at least 3 s of continuous motion.</p>}
             {trimmedWarning && !tooShort && (
               <p className="warn">
-                Clip is {videoDuration!.toFixed(1)} s; with “{orientation === 'image' ? 'Match image' : 'Match video'}” orientation the limit is {MAX_SECONDS[orientation]} s, so it will be trimmed.
+                {pickOne
+                  ? `Clip is ${videoDuration!.toFixed(1)} s; replacing one person handles up to ${REPLACE_MAX_SECONDS} s, so it will be trimmed.`
+                  : `Clip is ${videoDuration!.toFixed(1)} s; with “${orientation === 'image' ? 'Match image' : 'Match video'}” orientation the limit is ${MAX_SECONDS[orientation]} s, so it will be trimmed.`}
               </p>
+            )}
+            {pickOne && parts > 1 && !tooShort && (
+              <p className="muted">Kling edits up to 15 s at a time, so this video is processed in {parts} parts and joined back together.</p>
             )}
           </Card>
 
           <Card step={2} id="step-2" invalid={stepInvalid(2)} title="Character" subtitle="Who should perform the motion. Proportions should match the performer (full body ↔ full body)." actions={
-            <Segmented<CharacterMode> value={characterMode} onChange={setCharacterMode} options={[{ value: 'library', label: 'Library' }, { value: 'upload', label: 'Upload' }, { value: 'generate', label: 'Meshy AI' }]} />
+            <Segmented<CharacterMode> value={characterMode} onChange={setCharacterMode} options={[{ value: 'library', label: 'Library' }, { value: 'upload', label: 'Upload' }, { value: 'generate', label: 'Design with AI' }]} />
           }>
             {characterMode === 'library' && (
               characters.length ? (
                 <div className="tiles">
                   {characters.map((c) => (
-                    <CharacterTile key={c.id} character={c} selected={c.id === characterId} onSelect={() => setCharacterId(c.id)} />
+                    <CharacterTile key={c.id} character={c} selected={c.id === characterId} onSelect={() => setCharacterId(c.id)}>
+                      <span className="tile__actions" onClick={(e) => e.stopPropagation()}>
+                        <a className="icon-btn" title="Edit or delete this character" href={`#/characters/${c.id}`}>✎</a>
+                      </span>
+                    </CharacterTile>
                   ))}
                 </div>
               ) : (
-                <p className="muted">No characters yet — upload an image or design one with Meshy.</p>
+                <p className="muted">No characters yet — upload an image or design one with AI.</p>
               )
             )}
             {characterMode === 'upload' && (
@@ -227,20 +296,36 @@ export function StudioPage() {
               </DropZone>
             )}
             {characterMode === 'generate' && (
-              <GenerateCharacterForm onCreated={(c) => { setCharacterId(c.id); setCharacterMode('library'); }} />
+              <CharacterCreator onCreated={(c) => { setCharacterId(c.id); setCharacterMode('library'); }} />
             )}
           </Card>
 
-          <Card step={3} id="step-3" invalid={stepInvalid(3)} title="Generation settings">
+          <StudioPrompt
+            prompt={prompt}
+            onChange={setPrompt}
+            pickOne={pickOne}
+            background={background}
+            locationId={locationId}
+            target={target}
+            onSubmit={() => void submit()}
+          />
+      </div>
+
+      <div className="studio">
+        <div className="studio__main">
+          <Card step={4} id="step-4" invalid={stepInvalid(4)} title="Generation settings">
+            {pickOne && <p className="muted">The scene and everyone else come straight from your video, so there is no background or orientation to choose.</p>}
             <div className="grid-2">
-              <Field label="Background" hint={background === 'video'
+              {!pickOne && <Field label="Background" hint={background === 'video'
                 ? 'Keeps the scene of your video: Meshy first places the character into the video’s opening frame (uses Meshy credits)'
-                : 'Uses the scene from your character photo'}>
-                <Segmented value={background} onChange={setBackground} options={[{ value: 'video', label: 'From video' }, { value: 'character', label: 'Character photo' }]} />
-              </Field>
-              <Field label="Character orientation" hint={orientation === 'video' ? 'Follows the performer’s facing direction · up to 30 s' : 'Keeps the facing direction of your image · up to 10 s'}>
+                : background === 'location'
+                  ? 'Sets the video in one of your 3D locations: Meshy places the character into the chosen view, with its light (uses Meshy credits)'
+                  : 'Uses the scene from your character photo'}>
+                <Segmented value={background} onChange={setBackground} options={[{ value: 'video', label: 'From video' }, { value: 'location', label: '3D location' }, { value: 'character', label: 'Character photo' }]} />
+              </Field>}
+              {!pickOne && <Field label="Character orientation" hint={orientation === 'video' ? 'Follows the performer’s facing direction · up to 30 s' : 'Keeps the facing direction of your image · up to 10 s'}>
                 <Segmented value={orientation} onChange={setOrientation} options={[{ value: 'video', label: 'Match video' }, { value: 'image', label: 'Match image' }]} />
-              </Field>
+              </Field>}
               <Field label="Resolution">
                 <Segmented value={resolution} onChange={setResolution} options={[{ value: '1080p', label: '1080p' }, { value: '720p', label: '720p' }]} />
               </Field>
@@ -248,23 +333,39 @@ export function StudioPage() {
                 <Segmented value={audio} onChange={setAudio} options={[{ value: 'original', label: 'Keep original' }, { value: 'off', label: 'Mute' }]} />
               </Field>
             </div>
-            <Field label="Prompt (optional)" hint={`${prompt.length}/2500 · describe outfit, scene or style details`}>
-              <textarea value={prompt} onChange={(e) => setPrompt(e.target.value.slice(0, 2500))} rows={2} placeholder="The character wears a flowing red cape" />
-            </Field>
+            {!pickOne && background === 'location' && (
+              <div className="field">
+                <span className="field__label">3D location</span>
+                <LocationPicker locationId={locationId} onLocationChange={setLocationId} viewIds={locationViewIds} onViewIdsChange={setLocationViewIds} maxViews={1} />
+              </div>
+            )}
           </Card>
         </div>
 
         <aside className="studio__summary">
           <Card title="Summary">
             <dl className="summary">
+              <dt>Prompt</dt>
+              <dd className="summary__prompt" title={prompt}>{prompt.trim() || <span className="muted">None (optional)</span>}</dd>
               <dt>Video</dt>
               <dd>{videoMode === 'file' ? (videoFile?.name ?? '—') : videoUrl || '—'}</dd>
               <dt>Character</dt>
               <dd>{selected?.name ?? '—'}</dd>
               <dt>Output</dt>
               <dd>{resolution} · {audio === 'original' ? 'with audio' : 'muted'}</dd>
-              <dt>Background</dt>
-              <dd>{background === 'video' ? 'From the video' : 'From the character photo'}</dd>
+              <dt>Replace</dt>
+              <dd>{pickOne ? (target ? `One person (${positionLabel(target.box)})` : 'One person — not marked yet') : 'The performer'}</dd>
+              {pickOne ? (
+                <>
+                  <dt>Engine</dt>
+                  <dd>Kling 3.0 video edit{parts > 1 ? ` · ${parts} parts` : ''}</dd>
+                </>
+              ) : (
+                <>
+                  <dt>Background</dt>
+                  <dd>{background === 'video' ? 'From the video' : background === 'location' ? (location ? `3D location · ${location.name}${locationView ? ` (${locationView.name})` : ''}` : '3D location — not chosen') : 'From the character photo'}</dd>
+                </>
+              )}
               {videoMode === 'file' && uploadsVia !== 'none' && (
                 <>
                   <dt>Sharing</dt>
@@ -313,3 +414,4 @@ export function StudioPage() {
     </div>
   );
 }
+

@@ -25,6 +25,11 @@ export abstract class JsonFileRepository<TEntity, TSnapshot extends { id: string
   protected abstract toSnapshot(entity: TEntity): TSnapshot;
   protected abstract fromSnapshot(snapshot: TSnapshot): TEntity;
 
+  /** Brings a record written by an older version up to date as it is loaded. */
+  protected normalize(snapshot: TSnapshot): TSnapshot {
+    return snapshot;
+  }
+
   async init(): Promise<void> {
     await ensureDir(this.rootDir);
     const entries = await readdir(this.rootDir, { withFileTypes: true });
@@ -33,7 +38,7 @@ export abstract class JsonFileRepository<TEntity, TSnapshot extends { id: string
       const file = path.join(this.rootDir, entry.name, this.fileName);
       if (!(await pathExists(file))) continue;
       try {
-        const snapshot = await readJson<TSnapshot>(file);
+        const snapshot = this.normalize(await readJson<TSnapshot>(file));
         this.cache.set(snapshot.id, snapshot);
       } catch (error) {
         this.logger.warn(`Skipping unreadable ${this.entityName} record`, { file, error: (error as Error).message });

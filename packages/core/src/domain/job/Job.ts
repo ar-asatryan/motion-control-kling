@@ -146,8 +146,12 @@ export class Job {
       throw new ConflictError('Only failed or cancelled jobs can be retried', { jobId: this.id, status: this.state.status });
     }
     // Keep local, already-paid-for work (including the composed scene); drop remote/provider state.
-    const { characterImagePath, sourceVideoInfo, motionVideoPath, motionVideoInfo, firstFramePath, sceneImagePath, remoteKeys } = this.state.artifacts;
-    this.state.artifacts = { characterImagePath, sourceVideoInfo, motionVideoPath, motionVideoInfo, firstFramePath, sceneImagePath, remoteKeys };
+    const { characterImagePath, sourceVideoInfo, motionVideoPath, motionVideoInfo, firstFramePath, sceneImagePath, targetImagePath, attachmentImagePaths, locationImagePaths, segments, remoteKeys } = this.state.artifacts;
+    this.state.artifacts = {
+      characterImagePath, sourceVideoInfo, motionVideoPath, motionVideoInfo, firstFramePath, sceneImagePath, targetImagePath, attachmentImagePaths, locationImagePaths, remoteKeys,
+      // Parts Kling already accepted are paid for: keep following them. Only failed parts (no task id) are resubmitted.
+      segments: segments?.map(({ url: _url, urlExpiresAt: _expires, ...kept }) => kept),
+    };
     this.state.attempt += 1;
     this.state.error = undefined;
     this.state.progress = 0;

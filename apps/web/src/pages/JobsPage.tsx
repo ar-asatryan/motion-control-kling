@@ -34,10 +34,11 @@ export function JobsPage() {
   );
 }
 
-function JobRow({ job }: { job: JobSnapshot }) {
+/** One job in a list; `to` overrides where it opens (e.g. inside a 3D location). */
+export function JobRow({ job, to }: { job: JobSnapshot; to?: string }) {
   const tone = statusTone(job.status);
   return (
-    <a className="job-row" href={href({ name: 'job', id: job.id })}>
+    <a className="job-row" href={to ?? href({ name: 'job', id: job.id })}>
       <div className="job-row__thumb">
         {job.artifacts.posterPath ? (
           <img src={api.jobMediaUrl(job.id, 'poster', job.updatedAt)} alt="" loading="lazy" />

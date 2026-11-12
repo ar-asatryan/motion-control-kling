@@ -67,17 +67,31 @@ export class FFmpegToolchain {
     }
   }
 
-  async ffmpeg(args: string[], signal?: AbortSignal): Promise<void> {
+  /** Runs ffmpeg; `onProgress` receives the seconds of output written so far. */
+  async ffmpeg(args: string[], signal?: AbortSignal, onProgress?: (seconds: number) => void): Promise<void> {
     const { ffmpeg } = await this.binaries();
-    await this.exec(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', ...args], signal);
+    const progress = onProgress ? ['-progress', 'pipe:1', '-nostats'] : [];
+    let pending = '';
+    const onStdout = onProgress
+      ? (chunk: Buffer) => {
+          pending += chunk.toString();
+          const lines = pending.split('\n');
+          pending = lines.pop() ?? '';
+          for (const line of lines) {
+            const match = /^out_time_us=(\d+)/.exec(line.trim());
+            if (match) onProgress(Number(match[1]) / 1e6);
+          }
+        }
+      : undefined;
+    await this.exec(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', ...progress, ...args], signal, onStdout);
   }
 
-  private exec(binary: string, args: string[], signal?: AbortSignal): Promise<string> {
+  private exec(binary: string, args: string[], signal?: AbortSignal, onStdout?: (chunk: Buffer) => void): Promise<string> {
     return new Promise((resolve, reject) => {
       const child = spawn(binary, args, { signal, stdio: ['ignore', 'pipe', 'pipe'] });
       const stdout: Buffer[] = [];
       let stderr = '';
-      child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));
+      child.stdout.on('data', (chunk: Buffer) => (onStdout ? onStdout(chunk) : stdout.push(chunk)));
       child.stderr.on('data', (chunk: Buffer) => {
         stderr = (stderr + chunk.toString()).slice(-4_000);
       });

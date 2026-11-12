@@ -26,6 +26,11 @@ export const AppConfigSchema = z.object({
     /** Create-task route; configurable so future model versions need no code change. */
     motionControlPath: z.string().default('/motion-control/kling-3.0'),
     tasksPath: z.string().default('/tasks'),
+    /** Omni video edit (replace one person in an existing video). */
+    omniPath: z.string().default('/omni-video/kling-3.0-omni'),
+    /** Image generation (character design). */
+    imagePath: z.string().default('/v1/images/generations'),
+    imageModel: z.string().default('kling-v3'),
     requestTimeoutMs: z.coerce.number().int().positive().default(60_000),
   }),
   meshy: z.object({
@@ -54,7 +59,10 @@ export const AppConfigSchema = z.object({
     shareTtlSeconds: z.coerce.number().int().min(300).max(24 * 3600).default(6 * 3600),
   }),
   pipeline: z.object({
-    maxConcurrentJobs: z.coerce.number().int().min(1).max(16).default(2),
+    /** Jobs in flight at once. Most of a job is waiting on Kling, so this is high; CPU work is capped separately. */
+    maxConcurrentJobs: z.coerce.number().int().min(1).max(32).default(12),
+    /** ffmpeg encodes at once across all jobs; 0 picks from the machine's cores. */
+    encoderWorkers: z.coerce.number().int().min(0).max(16).default(0),
     pollIntervalMs: z.coerce.number().int().min(1_000).default(5_000),
     generationTimeoutMs: z.coerce.number().int().min(60_000).default(45 * 60_000),
   }),
@@ -90,6 +98,9 @@ export function configFromEnv(env: NodeJS.ProcessEnv): Record<string, unknown> {
       baseUrl: env.KLING_BASE_URL,
       motionControlPath: env.KLING_MOTION_CONTROL_PATH,
       tasksPath: env.KLING_TASKS_PATH,
+      omniPath: env.KLING_OMNI_PATH,
+      imagePath: env.KLING_IMAGE_PATH,
+      imageModel: env.KLING_IMAGE_MODEL,
     },
     meshy: {
       apiKey: env.MESHY_API_KEY,
@@ -114,6 +125,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv): Record<string, unknown> {
     },
     pipeline: {
       maxConcurrentJobs: env.MAX_CONCURRENT_JOBS,
+      encoderWorkers: env.ENCODER_WORKERS,
       pollIntervalMs: env.POLL_INTERVAL_MS,
       generationTimeoutMs: env.GENERATION_TIMEOUT_MS,
     },

@@ -36,7 +36,7 @@ export function CharacterTile({
           </div>
         )}
         {selected && <span className="tile__check">{Icon.check}</span>}
-        {character.source === 'meshy' && <span className="tile__tag">Meshy</span>}
+        {character.source !== 'upload' && <span className="tile__tag">{character.source === 'kling' ? 'Kling' : 'Meshy'}</span>}
       </div>
       <div className="tile__footer">
         <span className="tile__name" title={character.name}>

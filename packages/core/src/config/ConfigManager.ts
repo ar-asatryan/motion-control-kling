@@ -1,3 +1,4 @@
+import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { AppConfigSchema, configFromEnv, deepMerge, prune, type AppConfig } from './AppConfig.js';
@@ -41,7 +42,8 @@ export const SettingsPatchSchema = z
       .optional(),
     pipeline: z
       .object({
-        maxConcurrentJobs: z.number().int().min(1).max(16).optional(),
+        maxConcurrentJobs: z.number().int().min(1).max(32).optional(),
+        encoderWorkers: z.number().int().min(0).max(16).optional(),
       })
       .strict()
       .optional(),
@@ -69,7 +71,7 @@ export interface PublicConfig {
     publicBaseUrl: string | null;
     isConfigured: boolean;
   };
-  pipeline: { maxConcurrentJobs: number };
+  pipeline: { maxConcurrentJobs: number; encoderWorkers: number; encoderWorkersAuto: number };
   dataDir: string;
 }
 
@@ -142,7 +144,7 @@ export class ConfigManager extends TypedEventEmitter<ConfigEvents> {
         publicBaseUrl: c.storage.publicBaseUrl ?? null,
         isConfigured: Boolean(c.storage.bucket && c.storage.accessKeyId && c.storage.secretAccessKey),
       },
-      pipeline: { maxConcurrentJobs: c.pipeline.maxConcurrentJobs },
+      pipeline: { maxConcurrentJobs: c.pipeline.maxConcurrentJobs, encoderWorkers: c.pipeline.encoderWorkers, encoderWorkersAuto: autoEncoderWorkers() },
       dataDir: c.dataDir,
     };
   }
@@ -164,4 +166,14 @@ export class ConfigManager extends TypedEventEmitter<ConfigEvents> {
 function secret(value: string | undefined): SecretState {
   if (!value) return { isSet: false, hint: null };
   return { isSet: true, hint: value.length > 8 ? `••••${value.slice(-4)}` : '••••' };
+}
+
+/** ffmpeg already spreads one encode over several cores; a third of them per encode keeps the machine responsive. */
+export function autoEncoderWorkers(): number {
+  const cores = os.availableParallelism?.() ?? os.cpus().length;
+  return Math.min(6, Math.max(2, Math.floor(cores / 3)));
+}
+
+export function encoderWorkers(config: AppConfig): number {
+  return config.pipeline.encoderWorkers || autoEncoderWorkers();
 }

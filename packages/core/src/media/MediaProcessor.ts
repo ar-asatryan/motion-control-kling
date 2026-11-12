@@ -212,11 +212,144 @@ export class MediaProcessor {
     return { path: output, info: { width: cw, height: ch, codec: 'mjpeg', sizeBytes: size }, adjustments };
   }
 
-  /** Extracts a representative still frame for thumbnails. */
+  /**
+   * Conforms a clip to Kling's Omni edit limits (short side ≥ 700 px, pixel
+   * area, 24–60 fps, aspect 0.4–2, H.264 MP4) and trims it to `maxDurationSec`.
+   * Unlike Motion Control, the clip may be longer than one task allows; the
+   * caller splits it into parts.
+   */
+  async normalizeForEdit(input: string, outputDir: string, maxDurationSec: number, signal?: AbortSignal): Promise<NormalizedVideo> {
+    const info = await this.inspectVideo(input, signal);
+    const limits = KlingLimits.omniVideo;
+    if (!(info.durationSec >= limits.minDurationSec)) {
+      throw new ValidationError(`The video is ${info.durationSec.toFixed(1)}s long; Kling’s video editing needs at least ${limits.minDurationSec}s.`);
+    }
+    const aspect = info.width / info.height;
+    if (aspect < limits.minAspect || aspect > limits.maxAspect) {
+      throw new ValidationError(`The video's shape (${info.width}×${info.height}) is outside what Kling can edit (width:height between 2:5 and 2:1).`);
+    }
+    const adjustments: string[] = [];
+    const trimTo = info.durationSec > maxDurationSec ? maxDurationSec : undefined;
+    if (trimTo) adjustments.push(`Trimmed from ${info.durationSec.toFixed(1)}s to ${maxDurationSec}s`);
+
+    let factor = 1;
+    const long = Math.max(info.width, info.height);
+    const short = Math.min(info.width, info.height);
+    const longCap = Math.min(this.config().maxVideoLongSide, limits.maxSide);
+    if (long > longCap) factor = longCap / long;
+    if (info.width * info.height * factor * factor > limits.maxPixels) factor = Math.sqrt(limits.maxPixels / (info.width * info.height));
+    if (short * factor < limits.minSide) factor = limits.minSide / short;
+    const width = even(info.width * factor);
+    const height = even(info.height * factor);
+    if (factor !== 1) adjustments.push(`Rescaled ${info.width}×${info.height} → ${width}×${height}`);
+
+    const fps = info.fps < limits.minFps ? limits.minFps : info.fps > limits.maxFps ? 30 : undefined;
+    if (fps) adjustments.push(`Frame rate ${info.fps} → ${fps} fps`);
+
+    const output = path.join(outputDir, 'edit-source.mp4');
+    await this.ffmpeg.ffmpeg(
+      [
+        '-i', input,
+        ...(trimTo ? ['-t', String(trimTo)] : []),
+        '-map', '0:v:0', '-map', '0:a:0?',
+        '-vf', `scale=${width}:${height}:flags=lanczos${fps ? `,fps=${fps}` : ''},format=yuv420p`,
+        '-c:v', 'libx264', '-preset', 'medium', '-crf', '18',
+        '-c:a', 'aac', '-b:a', '192k',
+        '-movflags', '+faststart',
+        output,
+      ],
+      signal,
+    );
+    const normalized = await this.inspectVideo(output, signal);
+    normalized.sizeBytes = (await stat(output)).size;
+    return { path: output, info: normalized, adjustments };
+  }
+
+  /** Splits a duration into the fewest equal parts no longer than `maxPartSec`. */
+  static planSegments(durationSec: number, maxPartSec: number): Array<{ startSec: number; durationSec: number }> {
+    const count = Math.max(1, Math.ceil(durationSec / maxPartSec - 1e-6));
+    const part = durationSec / count;
+    return Array.from({ length: count }, (_, i) => {
+      const startSec = Math.round(i * part * 1000) / 1000;
+      const end = i === count - 1 ? durationSec : Math.round((i + 1) * part * 1000) / 1000;
+      return { startSec, durationSec: Math.round((end - startSec) * 1000) / 1000 };
+    });
+  }
+
+  /** Frame-accurate, silent cut of `[startSec, startSec + durationSec)`. */
+  async cutSegment(input: string, startSec: number, durationSec: number, output: string, signal?: AbortSignal): Promise<string> {
+    await this.ffmpeg.ffmpeg(
+      ['-ss', String(startSec), '-i', input, '-t', String(durationSec), '-map', '0:v:0', '-an', '-c:v', 'libx264', '-preset', 'medium', '-crf', '17', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', output],
+      signal,
+    );
+    return output;
+  }
+
+  /** Still frame at `timeSec`, full resolution. */
+  async extractFrame(video: string, timeSec: number, output: string, signal?: AbortSignal): Promise<string> {
+    await this.ffmpeg.ffmpeg(['-ss', String(Math.max(0, timeSec)), '-i', video, '-frames:v', '1', '-q:v', '2', output], signal);
+    return output;
+  }
+
+  /**
+   * Cuts a relative box (0–1) out of an image, with `padding` (fraction of the
+   * box) of context around it, then conforms it to Kling's image rules.
+   */
+  async cropImage(
+    input: string,
+    box: { x: number; y: number; width: number; height: number },
+    outputDir: string,
+    fileName: string,
+    padding = 0.12,
+    signal?: AbortSignal,
+  ): Promise<NormalizedImage> {
+    const { width: W, height: H } = await this.inspectImage(input, signal);
+    const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+    const x0 = clamp((box.x - box.width * padding) * W, 0, W - 2);
+    const y0 = clamp((box.y - box.height * padding) * H, 0, H - 2);
+    const x1 = clamp((box.x + box.width * (1 + padding)) * W, x0 + 2, W);
+    const y1 = clamp((box.y + box.height * (1 + padding)) * H, y0 + 2, H);
+    const raw = path.join(outputDir, `raw-${fileName.replace(/\.[^.]+$/, '')}.png`);
+    await this.ffmpeg.ffmpeg(['-i', input, '-vf', `crop=${Math.floor(x1 - x0)}:${Math.floor(y1 - y0)}:${Math.floor(x0)}:${Math.floor(y0)}`, '-frames:v', '1', raw], signal);
+    return this.normalizeCharacterImage(raw, outputDir, signal, fileName);
+  }
+
+  /**
+   * Joins edited parts back into one video at `width`×`height`, optionally
+   * laying the original soundtrack (from `audioFrom`) underneath.
+   */
+  async stitchSegments(parts: string[], output: string, options: { width: number; height: number; fps: number; audioFrom?: string }, signal?: AbortSignal): Promise<string> {
+    const { width, height, fps, audioFrom } = options;
+    const inputs = parts.flatMap((p) => ['-i', p]);
+    const scaled = parts
+      .map((_, i) => `[${i}:v]scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p[v${i}]`)
+      .join(';');
+    const concat = `${parts.map((_, i) => `[v${i}]`).join('')}concat=n=${parts.length}:v=1:a=0[v]`;
+    await this.ffmpeg.ffmpeg(
+      [
+        ...inputs,
+        ...(audioFrom ? ['-i', audioFrom] : []),
+        '-filter_complex', `${scaled};${concat}`,
+        '-map', '[v]',
+        ...(audioFrom ? ['-map', `${parts.length}:a:0?`, '-c:a', 'aac', '-b:a', '192k', '-shortest'] : ['-an']),
+        '-c:v', 'libx264', '-preset', 'medium', '-crf', '18',
+        '-movflags', '+faststart',
+        output,
+      ],
+      signal,
+    );
+    return output;
+  }
+
   /** Full-resolution still of the video's first frame (local path or URL). */
   async extractFirstFrame(video: string, output: string, signal?: AbortSignal): Promise<string> {
     await this.ffmpeg.ffmpeg(['-i', video, '-frames:v', '1', '-q:v', '2', output], signal);
     return output;
+  }
+
+  /** Renders a video-editor timeline (see `buildCutRender`); `onProgress` gets 0–1. */
+  async renderCut(args: string[], durationSec: number, signal?: AbortSignal, onProgress?: (fraction: number) => void): Promise<void> {
+    await this.ffmpeg.ffmpeg(args, signal, onProgress ? (sec) => onProgress(Math.min(1, sec / Math.max(0.1, durationSec))) : undefined);
   }
 
   async extractPoster(video: string, output: string, signal?: AbortSignal): Promise<string> {

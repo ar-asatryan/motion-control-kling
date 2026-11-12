@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./cut": {
+      "types": "./dist/domain/job/cut.d.ts",
+      "default": "./dist/domain/job/cut.js"
     }
   },
   "scripts": {

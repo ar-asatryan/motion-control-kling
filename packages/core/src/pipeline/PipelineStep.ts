@@ -25,6 +25,12 @@ export interface StepContext {
 export abstract class PipelineStep {
   abstract readonly stage: ActiveStage;
 
+  /**
+   * True for stages that run ffmpeg encodes. Those share a pool sized to the
+   * machine's cores; every other stage (uploads, Kling) runs without a limit.
+   */
+  readonly usesEncoder: boolean = false;
+
   abstract isComplete(job: Job): Promise<boolean>;
 
   abstract execute(context: StepContext): Promise<void>;

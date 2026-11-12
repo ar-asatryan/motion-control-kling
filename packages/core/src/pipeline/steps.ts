@@ -1,16 +1,19 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { anySignal } from '../common/async.js';
+import { anySignal, sleep } from '../common/async.js';
 import { ConfigurationError, ProviderError, ValidationError } from '../common/errors.js';
 import { extensionFromUrl, mimeTypeFor, pathExists, writeResponseToFile } from '../common/fs.js';
 import type { PipelineConfig } from '../config/AppConfig.js';
 import type { Job } from '../domain/job/Job.js';
+import type { JobLocation } from '../domain/job/types.js';
 import { MediaProcessor } from '../media/MediaProcessor.js';
 import { KlingClient } from '../providers/kling/KlingClient.js';
 import type { MeshyAspectRatio, MeshyClient } from '../providers/meshy/MeshyClient.js';
 import type { CharacterRepository } from '../repositories/repositories.js';
 import type { AssetStorage } from '../storage/AssetStorage.js';
 import type { AssetStorageRouter } from '../storage/AssetStorageRouter.js';
+import { KlingLimits } from '../providers/kling/types.js';
+import { LocationPrompt } from './locationPrompts.js';
 import { PipelineStep, type StepContext } from './PipelineStep.js';
 
 /** Presigned URLs must stay valid long enough for Kling to fetch them. */
@@ -19,6 +22,7 @@ const URL_SAFETY_MARGIN_MS = 30 * 60_000;
 /** 1. Resolve the character and conform its image to Kling's appearance-image rules. */
 export class PrepareCharacterStep extends PipelineStep {
   readonly stage = 'preparing_character' as const;
+  override readonly usesEncoder = true;
 
   constructor(
     private readonly characters: CharacterRepository,
@@ -48,6 +52,7 @@ export class PrepareCharacterStep extends PipelineStep {
 /** 2. Validate the motion reference video and conform it to Kling's limits. */
 export class PrepareVideoStep extends PipelineStep {
   readonly stage = 'preparing_video' as const;
+  override readonly usesEncoder = true;
 
   constructor(private readonly media: MediaProcessor) {
     super();
@@ -119,14 +124,19 @@ export class ComposeSceneStep extends PipelineStep {
   }
 
   async isComplete(job: Job): Promise<boolean> {
-    if ((job.input.background ?? 'character') !== 'video') return true;
+    const background = job.input.background ?? 'character';
+    if (background !== 'video' && background !== 'location') return true;
     const scene = job.artifacts.sceneImagePath;
     return Boolean(scene && (await pathExists(scene)));
   }
 
   async execute({ job, workspace, signal, checkpoint }: StepContext): Promise<void> {
+    const location = job.input.background === 'location' ? job.input.location : undefined;
+    if (job.input.background === 'location' && !location?.views.length) throw new ValidationError('This job has no 3D location view to use');
     if (!this.meshy.isConfigured) {
-      throw new ConfigurationError('Keeping the video’s background uses Meshy to place the character into the scene. Add a Meshy API key in Settings, or set Background to “Character photo”.');
+      throw new ConfigurationError(location
+        ? 'Placing the character into a 3D location uses Meshy. Add a Meshy API key in Settings.'
+        : 'Keeping the video’s background uses Meshy to place the character into the scene. Add a Meshy API key in Settings, or set Background to “Character photo”.');
     }
     const a = job.artifacts;
     if (!a.characterImagePath) throw new ValidationError('No prepared character image');
@@ -144,18 +154,23 @@ export class ComposeSceneStep extends PipelineStep {
     let taskId = a.sceneTaskId;
     if (!taskId) {
       const { width, height } = await this.media.inspectImage(frame, signal);
+      const references = location
+        ? [await toDataUri(a.characterImagePath), await toDataUri(location.views[0]!.path), await toDataUri(frame)]
+        : [await toDataUri(a.characterImagePath), await toDataUri(frame)];
       taskId = await this.meshy.createImageToImage(
         {
-          prompt: ComposeSceneStep.prompt(job.input.prompt),
-          referenceImageUrls: [await toDataUri(a.characterImagePath), await toDataUri(frame)],
+          prompt: location ? LocationPrompt.forScene(location, job.input.prompt) : ComposeSceneStep.prompt(job.input.prompt),
+          referenceImageUrls: references,
           aspectRatio: ComposeSceneStep.closestRatio(width / height),
         },
         signal,
       );
       job.setArtifacts({ sceneTaskId: taskId });
-      job.log('info', `Meshy scene task ${taskId} started (placing the character into the video's first frame)`);
+      job.log('info', location
+        ? `Meshy scene task ${taskId} started (placing the character into the 3D location “${location.name}”, view “${location.views[0]!.name}”)`
+        : `Meshy scene task ${taskId} started (placing the character into the video's first frame)`);
     }
-    job.reportProgress(0.15, 'Placing the character into the video’s scene');
+    job.reportProgress(0.15, location ? `Placing the character into “${location.name}”` : 'Placing the character into the video’s scene');
     await checkpoint();
 
     const task = await this.meshy.waitForImageTask('image-to-image', taskId, {
@@ -174,7 +189,7 @@ export class ComposeSceneStep extends PipelineStep {
     await writeResponseToFile(res.body, raw, signal);
     const normalized = await this.media.normalizeCharacterImage(raw, workspace.workDir, signal, 'scene.jpg');
     job.setArtifacts({ sceneImagePath: normalized.path, sceneTaskId: undefined });
-    job.log('info', 'Character placed into the video’s scene; Kling will keep this background');
+    job.log('info', location ? `Character placed into “${location.name}”; Kling will keep this location` : 'Character placed into the video’s scene; Kling will keep this background');
     job.reportProgress(1);
     await checkpoint();
   }
@@ -297,23 +312,48 @@ export class SubmitTaskStep extends PipelineStep {
     if (!characterImageRef || !motionVideoUrl || !reference) throw new ValidationError('Assets are not uploaded');
     const image = characterImageRef === 'base64' ? (await readFile(reference)).toString('base64') : characterImageRef;
 
-    const task = await this.kling.createMotionControlTask(
+    const task = await whenKlingHasRoom({ job, signal, checkpoint }, () => this.kling.createMotionControlTask(
       {
         image,
         videoUrl: motionVideoUrl,
-        prompt: job.input.prompt,
+        prompt: motionPrompt(job),
         orientation: job.input.orientation,
         resolution: job.input.resolution,
         audio: job.input.audio,
         externalTaskId: externalId,
       },
       signal,
-    );
+    ));
     job.log('info', `Kling task ${task.id} submitted`);
     job.setArtifacts({ klingTaskId: task.id, klingExternalId: externalId });
     job.reportProgress(1);
     await checkpoint();
   }
+}
+
+/**
+ * Motion Control prompt: the goal first (the character replaces the performer
+ * and keeps every move), then the user's details, then the keep-the-location-still
+ * line for jobs set in a 3D location.
+ */
+export const MotionPrompt = {
+  goal: 'The character from the reference image replaces the performer and copies their movements, gestures, timing and facial expressions exactly, keeping the character’s own face, hair and body throughout.',
+
+  build(userPrompt?: string, location?: JobLocation): string {
+    const details = userPrompt?.trim();
+    return [MotionPrompt.goal, details ? `Details: ${details}` : undefined, location ? LocationPrompt.forMotion(location) : undefined]
+      .filter(Boolean)
+      .join(' ')
+      .slice(0, KlingLimits.prompt.maxLength);
+  },
+
+  /** Room for the user's words after the goal (and a location line of typical length). */
+  maxUserLength: KlingLimits.prompt.maxLength - 600,
+};
+
+function motionPrompt(job: Job): string | undefined {
+  const location = job.input.background === 'location' ? job.input.location : undefined;
+  return MotionPrompt.build(job.input.prompt, location);
 }
 
 /** 6. Wait for Kling to render the video. */
@@ -423,7 +463,34 @@ export class FinalizeStep extends PipelineStep {
   }
 }
 
-function formatElapsed(ms: number): string {
+const KLING_SLOT_RETRY_MS = 20_000;
+const KLING_SLOT_MAX_WAIT_MS = 3 * 3600_000;
+
+/**
+ * Submits a Kling task, waiting instead of failing while the account is at its
+ * parallel-task limit (codes 1302/1303). Jobs never queue inside the app for
+ * Kling; Kling itself says when there is room, and the job retries until then.
+ */
+export async function whenKlingHasRoom<T>(
+  { job, signal, checkpoint }: Pick<StepContext, 'job' | 'signal' | 'checkpoint'>,
+  submit: () => Promise<T>,
+): Promise<T> {
+  const started = Date.now();
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await submit();
+    } catch (error) {
+      const busy = error instanceof ProviderError && [1302, 1303].includes(Number(error.providerCode));
+      if (!busy || Date.now() - started > KLING_SLOT_MAX_WAIT_MS) throw error;
+      if (attempt === 1) job.log('info', 'Kling is running as many tasks as your plan allows; waiting for one to finish');
+      job.reportProgress(0, `Waiting for a free Kling slot · ${formatElapsed(Date.now() - started)}`);
+      await checkpoint();
+      await sleep(KLING_SLOT_RETRY_MS, signal);
+    }
+  }
+}
+
+export function formatElapsed(ms: number): string {
   const s = Math.floor(ms / 1000);
   return s >= 60 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` : `${s}s`;
 }
