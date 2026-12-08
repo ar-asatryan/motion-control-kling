@@ -5,6 +5,7 @@ import { store, useAppStore } from '../state/AppStore';
 import { navigateToJob } from '../state/router';
 import { Drafts, useDraft } from '../state/drafts';
 import type { ReusedChange } from './EditThread';
+import { GptWriter } from './GptWriter';
 import { LocationPicker } from './LocationPicker';
 import { Card, Field, Icon, Segmented } from './ui';
 
@@ -375,6 +376,18 @@ export function EditVideoPanel({ job, reuse }: { job: JobSnapshot; reuse?: Reuse
             placeholder={usingLocation ? `Leave empty to just move the video into ${location!.name}` : attached.length ? 'Dress the character in the outfit from @image_1' : 'Make it rain and add reflections on the street'}
           />
         </Field>
+        <GptWriter
+          kind="video-edit"
+          value={prompt}
+          onApply={(t) => setPrompt(t.slice(0, maxPrompt))}
+          maxLength={maxPrompt}
+          context={{
+            scope,
+            keepUnchanged: keep.map((k) => KEEP_LABEL[k]),
+            attachedImages: attached.length,
+            movingIntoLocation: usingLocation ? location!.name : undefined,
+          }}
+        />
 
         <div className="attachments">
           {attached.map((a, i) => (

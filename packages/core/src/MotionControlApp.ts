@@ -30,6 +30,8 @@ import {
 } from './pipeline/replaceSteps.js';
 import { KlingClient } from './providers/kling/KlingClient.js';
 import { MeshyClient } from './providers/meshy/MeshyClient.js';
+import { PromptWriter } from './providers/openai/PromptWriter.js';
+import { OpenAiUsageLedger } from './services/openai/OpenAiUsageLedger.js';
 import { CharacterRepository, JobRepository, LocationRepository } from './repositories/repositories.js';
 import { LocationService } from './services/LocationService.js';
 import { CharacterService } from './services/CharacterService.js';
@@ -51,6 +53,7 @@ export interface Diagnostics {
   ffmpeg: DiagnosticCheck;
   kling: DiagnosticCheck;
   meshy: DiagnosticCheck;
+  openai: DiagnosticCheck;
   storage: DiagnosticCheck;
   scheduler: { running: number; queued: number; encoders: { active: number; waiting: number; size: number } };
 }
@@ -71,6 +74,8 @@ export class MotionControlApp {
   readonly characters: CharacterService;
   readonly credits: CreditsService;
   readonly locations: LocationService;
+  /** "Write with GPT": turns rough ideas into prompts. */
+  readonly prompts: PromptWriter;
   readonly uploadsDir: string;
 
   private readonly scheduler: JobScheduler;
@@ -87,6 +92,7 @@ export class MotionControlApp {
     private readonly jobRepo: JobRepository,
     private readonly characterRepo: CharacterRepository,
     locationRepo: LocationRepository,
+    openaiUsage: OpenAiUsageLedger,
   ) {
     const cfg = (): AppConfig => config.get();
     this.uploadsDir = path.join(cfg().dataDir, 'uploads');
@@ -151,9 +157,11 @@ export class MotionControlApp {
     this.locations = new LocationService(locationRepo, jobRepo, this.meshy, media, this.events, logger.child({ scope: 'locations' }));
     this.jobs = new JobService(jobRepo, characterRepo, this.scheduler, this.events, logger.child({ scope: 'jobs' }), () => this.meshy.isConfigured, this.locations);
     this.characters = new CharacterService(characterRepo, jobRepo, this.meshy, this.kling, media, this.events, logger.child({ scope: 'characters' }));
+    this.prompts = new PromptWriter({ config: () => cfg().openai, logger: logger.child({ scope: 'gpt' }), usage: openaiUsage });
     this.credits = new CreditsService(this.kling, this.meshy, this.events, logger.child({ scope: 'credits' }), {
       appConcurrency: () => cfg().pipeline.maxConcurrentJobs,
       meshyImageModel: () => cfg().meshy.imageModel,
+      openai: { isConfigured: () => this.prompts.isConfigured, model: () => cfg().openai.model, usage: openaiUsage },
     });
 
     config.on('changed', () => {
@@ -170,8 +178,9 @@ export class MotionControlApp {
     const jobRepo = new JobRepository(dataDir, logger);
     const characterRepo = new CharacterRepository(dataDir, logger);
     const locationRepo = new LocationRepository(dataDir, logger);
-    await Promise.all([jobRepo.init(), characterRepo.init(), locationRepo.init(), ensureDir(path.join(dataDir, 'uploads'))]);
-    return new MotionControlApp(config, logger, jobRepo, characterRepo, locationRepo);
+    const openaiUsage = new OpenAiUsageLedger(OpenAiUsageLedger.fileIn(dataDir), logger.child({ scope: 'openai-usage' }));
+    await Promise.all([jobRepo.init(), characterRepo.init(), locationRepo.init(), openaiUsage.load(), ensureDir(path.join(dataDir, 'uploads'))]);
+    return new MotionControlApp(config, logger, jobRepo, characterRepo, locationRepo, openaiUsage);
   }
 
   get dataDir(): string {
@@ -253,6 +262,7 @@ export class MotionControlApp {
       ffmpeg,
       kling: this.kling.isConfigured ? { ok: true, detail: 'API key set' } : { ok: false, detail: 'API key missing' },
       meshy: this.meshy.isConfigured ? { ok: true, detail: 'API key set' } : { ok: false, detail: 'API key missing (character design, background-from-video and 3D locations disabled)' },
+      openai: this.prompts.isConfigured ? { ok: true, detail: `API key set · ${this.config.get().openai.model}` } : { ok: false, detail: 'API key missing (optional: “Write with GPT” disabled)' },
       storage,
       scheduler: { ...this.scheduler.stats, encoders: this.encoders.stats },
     };

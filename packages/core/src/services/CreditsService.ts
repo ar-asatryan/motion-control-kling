@@ -4,6 +4,8 @@ import { KlingClient } from '../providers/kling/KlingClient.js';
 import type { MeshyClient } from '../providers/meshy/MeshyClient.js';
 import { KlingCreditSource } from './credits/KlingCreditSource.js';
 import { MeshyCreditSource } from './credits/MeshyCreditSource.js';
+import { OpenAiCreditSource } from './credits/OpenAiCreditSource.js';
+import type { OpenAiUsageLedger } from './openai/OpenAiUsageLedger.js';
 import { SpendTracker } from './credits/SpendTracker.js';
 import type { CreditProvider, CreditSource, CreditsSnapshot, ProviderCredits } from './credits/types.js';
 import type { AppEventBus } from './events.js';
@@ -15,6 +17,8 @@ export interface CreditsServiceOptions {
   appConcurrency: () => number;
   /** Meshy image model; decides the per-image cost shown. */
   meshyImageModel: () => string;
+  /** OpenAI: whether a key is set and which model the prompt writer uses. */
+  openai: { isConfigured: () => boolean; model: () => string; usage: OpenAiUsageLedger };
 }
 
 /** A cached snapshot is reused for this long unless a refresh is forced. */
@@ -43,7 +47,11 @@ export class CreditsService {
     this.sources = {
       kling: new KlingCreditSource(kling, spend, options.appConcurrency, logger),
       meshy: new MeshyCreditSource(meshy, spend, options.meshyImageModel),
+      openai: new OpenAiCreditSource(options.openai.usage, options.openai.isConfigured, options.openai.model),
     };
+
+    // GPT spend is recorded locally, so the meter can update right after each request.
+    options.openai.usage.on('recorded', () => void this.refreshOpenAi());
 
     events.on('job.updated', (job) => {
       // Meshy charges when it composes the scene (assets upload right after); Kling when a task ends.
@@ -76,11 +84,25 @@ export class CreditsService {
   }
 
   private async load(): Promise<CreditsSnapshot> {
-    const [kling, meshy] = await Promise.all([this.read(this.sources.kling), this.read(this.sources.meshy)]);
-    const snapshot: CreditsSnapshot = { kling, meshy, checkedAt: Date.now() };
+    const [kling, meshy, openai] = await Promise.all([this.read(this.sources.kling), this.read(this.sources.meshy), this.read(this.sources.openai)]);
+    const snapshot: CreditsSnapshot = { kling, meshy, openai, checkedAt: Date.now() };
     this.snapshot = snapshot;
     this.events.emit('credits.updated', snapshot);
     return snapshot;
+  }
+
+  /** Re-reads only the local OpenAI ledger (no provider calls) and pushes the updated snapshot. */
+  private async refreshOpenAi(): Promise<void> {
+    if (!this.snapshot) {
+      void this.get();
+      return;
+    }
+    const openai = await this.read(this.sources.openai);
+    // A full load may have replaced the snapshot meanwhile; patch whichever is current.
+    const current = this.snapshot;
+    if (!current) return;
+    this.snapshot = { ...current, openai };
+    this.events.emit('credits.updated', this.snapshot);
   }
 
   private async read(source: CreditSource): Promise<ProviderCredits> {
@@ -101,7 +123,7 @@ export class CreditsService {
   }
 
   private describe(provider: CreditProvider, error: unknown): string {
-    const name = provider === 'kling' ? 'Kling' : 'Meshy';
+    const name = { kling: 'Kling', meshy: 'Meshy', openai: 'OpenAI' }[provider];
     const message =
       (provider === 'kling' ? KlingClient.explainAccountError(error, 'balance queries') : undefined) ??
       (error instanceof Error && error.name === 'TimeoutError' ? `${name} did not answer in time` : AppError.from(error).message);

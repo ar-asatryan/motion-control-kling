@@ -14,12 +14,12 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync, watch } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { electronBinaryPath } from '../apps/desktop/scripts/electronBinary.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const electronBinary = createRequire(path.join(root, 'apps/desktop/package.json'))('electron');
+const electronBinary = electronBinaryPath();
 
 class ElectronDevRunner {
   /** @type {import('node:child_process').ChildProcess | undefined} */

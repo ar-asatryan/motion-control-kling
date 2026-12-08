@@ -23,6 +23,7 @@
     "build": "npm run build:core && npm run build -w @vmc/server && npm run build -w @vmc/web && npm run build -w @vmc/desktop",
     "build:core": "npm run build -w @vmc/core",
     "typecheck": "npm run build:core && npm run typecheck -w @vmc/server && npm run typecheck -w @vmc/web && npm run typecheck -w @vmc/desktop",
+    "test": "tsc -p packages/core/tsconfig.test.json && node --import tsx --test 'packages/core/test/**/*.test.ts'",
     "dev": "npm run build:core && concurrently -k -n core,api,web -c magenta,cyan,green \"npm:dev:core\" \"npm:dev:api\" \"npm:dev:web\"",
     "dev:desktop": "npm run build:core && npm run build -w @vmc/server && npm run build -w @vmc/desktop && concurrently -k -n core,server,main,ui,app -c magenta,cyan,blue,green,yellow \"npm:dev:core\" \"npm:dev:server\" \"npm:dev:main\" \"npm:dev:desktop:ui\" \"node scripts/dev-desktop.mjs\"",
     "dev:core": "tsc -p packages/core/tsconfig.json --watch --preserveWatchOutput",

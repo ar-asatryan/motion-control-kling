@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CharacterImageKind, CharacterSnapshot, ImageProvider, ImageResolution } from '@vmc/core';
 import { api } from '../api/ApiClient';
+import { GptWriter } from '../components/GptWriter';
 import { Card, DropZone, EmptyState, Field, Icon, ProgressBar, Segmented, Spinner } from '../components/ui';
 import { timeAgo } from '../format';
 import { useDraft, Drafts } from '../state/drafts';
@@ -239,6 +240,7 @@ function AiChangeCard({ character }: { character: CharacterSnapshot }) {
           <Field label="What should change?" hint={`${text.length}/2500 · a fictional person only, not a real or famous one`}>
             <textarea ref={area} rows={4} maxLength={2500} value={text} onChange={(e) => setText(e.target.value)} placeholder="Same person, now wearing a red hoodie and white sneakers" />
           </Field>
+          <GptWriter kind="character-edit" value={text} onApply={(t) => setText(t.slice(0, 2500))} maxLength={2500} context={{ engine: ENGINE[provider], character: character.name }} />
           <div className="row row--between">
             {provider === 'kling' ? (
               <Segmented<ImageResolution> value={resolution} onChange={setResolution} options={[{ value: '1k', label: '1K' }, { value: '2k', label: '2K' }]} />

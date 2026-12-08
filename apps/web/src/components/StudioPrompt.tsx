@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PromptPreviewStep, ReplaceTarget } from '@vmc/core';
 import { api, type CreateJobForm } from '../api/ApiClient';
+import { useAppStore } from '../state/AppStore';
+import { GptWriter } from './GptWriter';
 import { Card } from './ui';
 
 /** Mirrors MotionPrompt.maxUserLength in core: Kling's limit minus the replacement goal the engine adds. */
@@ -54,6 +56,7 @@ export function StudioPrompt({
   const [showSent, setShowSent] = useState(false);
   const [preview, setPreview] = useState<PromptPreviewStep[]>();
   const advice = promptAdvice(prompt, pickOne, background);
+  const locationName = useAppStore((s) => (background === 'location' && locationId ? s.locations.find((l) => l.id === locationId)?.name : undefined));
 
   // The exact prompts the engine will send, refreshed while the panel is open.
   useEffect(() => {
@@ -108,6 +111,13 @@ export function StudioPrompt({
           <span className="muted small">{prompt.length}/{STUDIO_PROMPT_MAX}</span>
           {prompt && <button type="button" className="link small" onClick={() => onChange('')}>Clear</button>}
         </div>
+        <GptWriter
+          kind="video"
+          value={prompt}
+          onApply={(text) => onChange(text.slice(0, STUDIO_PROMPT_MAX))}
+          maxLength={STUDIO_PROMPT_MAX}
+          context={{ background, replaceOne: pickOne, location: locationName }}
+        />
         {advice.map((a) => <p key={a} className="warn small">{a}</p>)}
         <div className="composer__ideas">
           {IDEAS.map((g) => (

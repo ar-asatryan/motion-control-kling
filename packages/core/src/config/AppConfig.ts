@@ -39,6 +39,13 @@ export const AppConfigSchema = z.object({
     imageModel: z.string().default('nano-banana-pro'),
     requestTimeoutMs: z.coerce.number().int().positive().default(60_000),
   }),
+  /** OpenAI (GPT) — writes prompts from rough ideas. Optional. */
+  openai: z.object({
+    apiKey: optionalString,
+    model: z.string().trim().min(1).default('gpt-5.5'),
+    baseUrl: z.string().url().default('https://api.openai.com/v1'),
+    requestTimeoutMs: z.coerce.number().int().positive().default(90_000),
+  }),
   storage: z.object({
     endpoint: optionalString,
     region: z.string().default('auto'),
@@ -78,6 +85,7 @@ export type AppConfig = z.output<typeof AppConfigSchema>;
 export type AppConfigInput = z.input<typeof AppConfigSchema>;
 export type KlingConfig = AppConfig['kling'];
 export type MeshyConfig = AppConfig['meshy'];
+export type OpenAiConfig = AppConfig['openai'];
 export type StorageConfig = AppConfig['storage'];
 export type TunnelConfig = AppConfig['tunnel'];
 export type PipelineConfig = AppConfig['pipeline'];
@@ -106,6 +114,11 @@ export function configFromEnv(env: NodeJS.ProcessEnv): Record<string, unknown> {
       apiKey: env.MESHY_API_KEY,
       baseUrl: env.MESHY_BASE_URL,
       imageModel: env.MESHY_IMAGE_MODEL,
+    },
+    openai: {
+      apiKey: env.OPENAI_API_KEY,
+      model: env.OPENAI_MODEL,
+      baseUrl: env.OPENAI_BASE_URL,
     },
     storage: {
       endpoint: env.S3_ENDPOINT,

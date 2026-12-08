@@ -4,7 +4,7 @@ import { timeAgo } from '../format';
 import { store, useAppStore } from '../state/AppStore';
 import { Icon } from './ui';
 
-const NAMES: Record<ProviderCredits['provider'], string> = { kling: 'Kling', meshy: 'Meshy' };
+const NAMES: Record<ProviderCredits['provider'], string> = { kling: 'Kling', meshy: 'Meshy', openai: 'OpenAI' };
 
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
@@ -12,7 +12,18 @@ const date = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short'
 
 type Tone = 'ok' | 'low' | 'empty' | 'off';
 
+/** Spend-only providers (OpenAI): amounts are dollars spent, the balance is unknown. */
+function isDollars(p: ProviderCredits): boolean {
+  return p.unit === 'USD';
+}
+
+/** "$0.04", or "$0.0031" under a cent. Mirrors formatUsd in core. */
+function usd(amount: number): string {
+  return `$${amount.toFixed(amount > 0 && amount < 0.01 ? 4 : 2)}`;
+}
+
 function toneOf(p: ProviderCredits): Tone {
+  if (isDollars(p)) return p.state === 'ok' ? 'ok' : 'off';
   if (p.state !== 'ok' || p.remaining === null) return 'off';
   if (p.remaining <= 0) return 'empty';
   return p.remaining < p.lowThreshold ? 'low' : 'ok';
@@ -48,7 +59,7 @@ export function CreditsMeter() {
     };
   }, [open]);
 
-  const providers = credits ? [credits.kling, credits.meshy] : [];
+  const providers = credits ? [credits.kling, credits.meshy, credits.openai].filter((p): p is ProviderCredits => Boolean(p)) : [];
 
   return (
     <div className="credits" ref={root}>
@@ -70,7 +81,7 @@ export function CreditsMeter() {
             <span key={p.provider} className={`credits__chip credits__chip--${toneOf(p)}`}>
               <span className="credits__dot" />
               <span className="credits__name">{NAMES[p.provider]}</span>
-              <strong>{p.remaining === null ? '—' : number.format(p.remaining)}</strong>
+              <strong>{isDollars(p) ? (p.state === 'ok' ? usd(p.spent.last30Days ?? p.spent.session) : '—') : p.remaining === null ? '—' : number.format(p.remaining)}</strong>
               {p.total !== null && p.remaining !== null && <span className="credits__of">/ {compact.format(p.total)}</span>}
               {pct !== undefined && (
                 <span className="credits__gauge" aria-hidden>
@@ -95,7 +106,7 @@ export function CreditsMeter() {
             <ProviderSection key={p.provider} credits={p} />
           ))}
           <p className="credits__foot muted">
-            {credits ? `Checked ${timeAgo(credits.checkedAt)}` : 'Not checked yet'} · updates after each job
+            {credits ? `Checked ${timeAgo(credits.checkedAt)}` : 'Not checked yet'} · updates after each job and GPT prompt
           </p>
         </div>
       )}
@@ -104,6 +115,10 @@ export function CreditsMeter() {
 }
 
 function pillTitle(p: ProviderCredits): string {
+  if (isDollars(p)) {
+    if (p.state !== 'ok') return `${NAMES[p.provider]}: ${p.message ?? 'unavailable'}`;
+    return `${NAMES[p.provider]}: ${usd(p.spent.last30Days ?? 0)} spent in 30 days (${usd(p.spent.today ?? 0)} today)`;
+  }
   if (p.remaining === null) return `${NAMES[p.provider]}: ${p.message ?? 'unavailable'}`;
   const of = p.total !== null ? ` of ${number.format(p.total)}` : '';
   return `${NAMES[p.provider]}: ${number.format(p.remaining)}${of} ${p.unit} left`;
@@ -119,10 +134,16 @@ function ProviderSection({ credits: p }: { credits: ProviderCredits }) {
           <span className="credits__dot" />
           <span className="credits__name">{NAMES[p.provider]}</span>
         </span>
+        {isDollars(p) ? (
+          <span className="credits__total">
+            {p.state === 'ok' ? usd(p.spent.last30Days ?? p.spent.session) : '—'} <small className="muted">spent · 30 days</small>
+          </span>
+        ) : (
         <span className="credits__total">
           {p.remaining === null ? '—' : number.format(p.remaining)}
           {p.total !== null && <span className="muted credits__total-of"> / {number.format(p.total)}</span>} <small className="muted">{p.unit}</small>
         </span>
+        )}
       </div>
       {pct !== undefined && (
         <div className="credits__bar credits__bar--lg" title={`${Math.round(pct)}% left`}>
@@ -168,10 +189,11 @@ function LimitRow({ limit }: { limit: CreditLimit }) {
 }
 
 function SpendRow({ credits: p }: { credits: ProviderCredits }) {
+  const fmt = isDollars(p) ? usd : (n: number) => number.format(n);
   const parts = [
-    p.spent.session > 0 || p.spent.today === undefined ? `${number.format(p.spent.session)} this session` : undefined,
-    p.spent.today !== undefined ? `${number.format(p.spent.today)} today` : undefined,
-    p.spent.last30Days !== undefined ? `${number.format(p.spent.last30Days)} in 30 days` : undefined,
+    p.spent.session > 0 || p.spent.today === undefined ? `${fmt(p.spent.session)} this session` : undefined,
+    p.spent.today !== undefined ? `${fmt(p.spent.today)} today` : undefined,
+    p.spent.last30Days !== undefined ? `${fmt(p.spent.last30Days)} in 30 days` : undefined,
   ].filter(Boolean);
   if (!parts.length || p.state !== 'ok') return null;
   return (

@@ -3,6 +3,7 @@ import type { CharacterSnapshot, ImageAspectRatio, ImageProvider, ImageResolutio
 import { api } from '../api/ApiClient';
 import { buildPrompt, DEFAULT_CHOICES, DEFAULT_NEGATIVE, IDEAS, OPTIONS, type PromptChoices } from '../characterPrompt';
 import { store, useAppStore } from '../state/AppStore';
+import { GptWriter } from './GptWriter';
 import { Field, Icon, Segmented } from './ui';
 
 const ENGINE_NAMES: Record<ImageProvider, string> = { kling: 'Kling', meshy: 'Meshy' };
@@ -163,6 +164,24 @@ export function CharacterCreator({ onCreated }: { onCreated?: (c: CharacterSnaps
           onChange={(e) => setCustomPrompt(e.target.value)}
         />
       </Field>
+      <GptWriter
+        kind="character"
+        value={prompt}
+        idea={customPrompt !== null || choices.subject.trim() || choices.outfit.trim() ? prompt : ''}
+        onApply={(text, undo) => setCustomPrompt(undo && text === built ? null : text.slice(0, 2500))}
+        onName={(n) => {
+          if (!name.trim()) setName(n.slice(0, 70));
+        }}
+        maxLength={2500}
+        context={{
+          engine: ENGINE_NAMES[engine],
+          style: optionText(OPTIONS.style, choices.style),
+          framing: optionText(OPTIONS.framing, choices.framing),
+          pose: optionText(OPTIONS.pose, choices.pose),
+          background: optionText(OPTIONS.backdrop, choices.backdrop),
+          lighting: optionText(OPTIONS.lighting, choices.lighting),
+        }}
+      />
 
       <details className="creator__more">
         <summary>More options</summary>
@@ -224,6 +243,12 @@ function Choice<T extends string>({ label, value, options, onChange }: { label: 
       <Segmented<T> value={value} onChange={onChange} options={options.map((o) => ({ value: o.value, label: o.label, hint: o.hint }))} />
     </div>
   );
+}
+
+/** "Photoreal (photorealistic photo, …)": a choice as GPT should read it. */
+function optionText(options: ReadonlyArray<{ value: string; label: string; text?: string }>, value: string): string {
+  const o = options.find((x) => x.value === value);
+  return o ? (o.text ? `${o.label} (${o.text.replace('{who}', 'the character')})` : o.label) : value;
 }
 
 /** "a young woman in her twenties, …" → "Young woman". */

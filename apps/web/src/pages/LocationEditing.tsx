@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { LocationModelVersion, LocationSnapshot, Meshy3DModel } from '@vmc/core';
 import { api } from '../api/ApiClient';
+import { GptWriter } from '../components/GptWriter';
 import { Card, Field, Icon, ProgressBar, Segmented } from '../components/ui';
 import { timeAgo } from '../format';
 import { useDraft } from '../state/drafts';
@@ -213,6 +214,7 @@ function MeshyEditForm({ location }: { location: LocationSnapshot }) {
           <Field label="New look" hint={`${look.length}/${RETEXTURE_MAX}`}>
             <textarea rows={3} value={look} onChange={(e) => setLook(e.target.value.slice(0, RETEXTURE_MAX))} placeholder="rough grey stone walls, dark oak floor, shelves of colourful jars, warm brass lamps" />
           </Field>
+          <GptWriter kind="location-restyle" value={look} onApply={(t) => setLook(t.slice(0, RETEXTURE_MAX))} maxLength={RETEXTURE_MAX} context={{ location: location.name, currentDescription: location.description }} />
           <div className="file-chip">
             {style ? <img className="file-chip__thumb" src={style.url} alt="" /> : Icon.upload}
             <div>{style ? style.file.name : <span className="muted">Style picture (optional): a photo whose look Meshy copies</span>}</div>
@@ -235,6 +237,7 @@ function MeshyEditForm({ location }: { location: LocationSnapshot }) {
           <Field label="What does the place look like?" hint={`${rebuild.length}/${MAX_PROMPT} · only the place, no people`}>
             <textarea rows={4} value={rebuild} onChange={(e) => setRebuild(e.target.value.slice(0, MAX_PROMPT))} />
           </Field>
+          <GptWriter kind="location" value={rebuild} onApply={(t) => setRebuild(t.slice(0, MAX_PROMPT))} maxLength={MAX_PROMPT} context={{ name: location.name }} />
           {notAPlace && <p className="warn">“{notAPlace}” sounds like the video or its people; Meshy would build them into the location. Describe only the place.</p>}
           <Field label="Meshy model">
             <select value={model} onChange={(e) => setModel(e.target.value as Meshy3DModel)}>

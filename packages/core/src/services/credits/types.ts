@@ -1,4 +1,4 @@
-export type CreditProvider = 'kling' | 'meshy';
+export type CreditProvider = 'kling' | 'meshy' | 'openai';
 
 export interface CreditLine {
   label: string;
@@ -38,7 +38,8 @@ export interface ProviderCredits {
   remaining: number | null;
   /** Combined size of the counted packs/allowances; null when the provider reports no cap. */
   total: number | null;
-  unit: 'units' | 'credits';
+  /** `USD` amounts (OpenAI) are dollars spent, not a balance. */
+  unit: 'units' | 'credits' | 'USD';
   /** Below this the UI warns: roughly a few jobs' worth. */
   lowThreshold: number;
   spent: CreditSpend;
@@ -50,6 +51,7 @@ export interface ProviderCredits {
 export interface CreditsSnapshot {
   kling: ProviderCredits;
   meshy: ProviderCredits;
+  openai: ProviderCredits;
   checkedAt: number;
 }
 
@@ -60,5 +62,8 @@ export interface CreditSource {
   readonly lowThreshold: number;
   readonly isConfigured: boolean;
   readonly missingKeyMessage: string;
-  read(signal: AbortSignal): Promise<Omit<ProviderCredits, 'provider' | 'state' | 'unit' | 'lowThreshold' | 'message'>>;
+  read(signal: AbortSignal): Promise<CreditReading>;
 }
+
+/** What a source reports; `message` is an optional note shown with an `ok` reading. */
+export type CreditReading = Omit<ProviderCredits, 'provider' | 'state' | 'unit' | 'lowThreshold' | 'message'> & { message?: string };

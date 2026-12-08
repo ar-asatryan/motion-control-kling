@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { VideoTools } from '../components/VideoTools';
 import type { EditModel, JobSnapshot } from '@vmc/core';
 import { api } from '../api/ApiClient';
 import { EditOptionsLine, EditThread, type ReusedChange } from '../components/EditThread';
@@ -225,6 +226,7 @@ export function JobDetailPage({ id, locationId }: { id: string; locationId?: str
       </div>
 
       {replacing && !editOf && !cut && terminal && <ReplaceVideoPanel key={job.id} job={job} onClose={() => setReplacing(false)} />}
+      {job.status === 'succeeded' && <VideoTools jobId={job.id} />}
       <EditThread key={`thread:${job.id}`} job={job} onReuse={job.status === 'succeeded' ? setReuse : undefined} />
       {job.status === 'succeeded' && <EditVideoPanel key={job.id} job={job} reuse={reuse} />}
 

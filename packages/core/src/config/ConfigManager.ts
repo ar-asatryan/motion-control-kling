@@ -28,6 +28,13 @@ export const SettingsPatchSchema = z
       })
       .strict()
       .optional(),
+    openai: z
+      .object({
+        apiKey: z.string().optional(),
+        model: z.string().trim().min(1).optional(),
+      })
+      .strict()
+      .optional(),
     storage: z
       .object({
         endpoint: z.string().optional(),
@@ -61,6 +68,7 @@ export interface SecretState {
 export interface PublicConfig {
   kling: { apiKey: SecretState; baseUrl: string; motionControlPath: string };
   meshy: { apiKey: SecretState; imageModel: string };
+  openai: { apiKey: SecretState; model: string };
   storage: {
     endpoint: string | null;
     region: string;
@@ -134,6 +142,7 @@ export class ConfigManager extends TypedEventEmitter<ConfigEvents> {
     return {
       kling: { apiKey: secret(c.kling.apiKey), baseUrl: c.kling.baseUrl, motionControlPath: c.kling.motionControlPath },
       meshy: { apiKey: secret(c.meshy.apiKey), imageModel: c.meshy.imageModel },
+      openai: { apiKey: secret(c.openai.apiKey), model: c.openai.model },
       storage: {
         endpoint: c.storage.endpoint ?? null,
         region: c.storage.region,
@@ -151,7 +160,7 @@ export class ConfigManager extends TypedEventEmitter<ConfigEvents> {
 
   private static resolve(envLayer: Record<string, unknown>, overrides: Record<string, unknown>): AppConfig {
     const merged = deepMerge(
-      { server: {}, kling: {}, meshy: {}, storage: {}, tunnel: {}, pipeline: {}, media: {} },
+      { server: {}, kling: {}, meshy: {}, openai: {}, storage: {}, tunnel: {}, pipeline: {}, media: {} },
       deepMerge(envLayer, overrides),
     );
     const result = AppConfigSchema.safeParse(merged);

@@ -1,11 +1,15 @@
 import { useSyncExternalStore } from 'react';
 
+/** A video-editor tool to open the editor on. */
+export type CutTool = 'trim' | 'speed' | 'text' | 'music' | 'filters' | 'adjust' | 'frame' | 'fade';
+const CUT_TOOLS: CutTool[] = ['trim', 'speed', 'text', 'music', 'filters', 'adjust', 'frame', 'fade'];
+
 export type Route =
   | { name: 'studio' }
   | { name: 'jobs' }
   | { name: 'job'; id: string }
   /** The video editor, opened on a finished job. */
-  | { name: 'cut'; id: string }
+  | { name: 'cut'; id: string; tool?: CutTool }
   | { name: 'characters' }
   | { name: 'character'; id: string }
   | { name: 'locations' }
@@ -19,7 +23,7 @@ export function parseRoute(hash: string): Route {
   const [, first, second, third, fourth] = hash.replace(/^#/, '').split('/');
   switch (first) {
     case 'jobs':
-      if (second && third === 'cut') return { name: 'cut', id: second };
+      if (second && third === 'cut') return { name: 'cut', id: second, ...(CUT_TOOLS.includes(fourth as CutTool) ? { tool: fourth as CutTool } : {}) };
       return second ? { name: 'job', id: second } : { name: 'jobs' };
     case 'characters':
       return second ? { name: 'character', id: second } : { name: 'characters' };
@@ -35,7 +39,7 @@ export function parseRoute(hash: string): Route {
 
 export function href(route: Route): string {
   if (route.name === 'job') return `#/jobs/${route.id}`;
-  if (route.name === 'cut') return `#/jobs/${route.id}/cut`;
+  if (route.name === 'cut') return `#/jobs/${route.id}/cut${route.tool ? `/${route.tool}` : ''}`;
   if (route.name === 'location') return `#/locations/${route.id}`;
   if (route.name === 'character') return `#/characters/${route.id}`;
   if (route.name === 'location-job') return `#/locations/${route.locationId}/jobs/${route.jobId}`;

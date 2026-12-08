@@ -744,3 +744,9 @@ a.chat__bubble--app:hover { border-color: var(--border-strong); text-decoration:
   .cut__main { grid-template-columns: 190px minmax(0, 1fr) 250px; }
 }
 .cut-summary { margin: 0 0 10px; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; }
+.video-tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+.video-tool { display: flex; flex-direction: column; gap: 4px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elev); color: var(--text); }
+.video-tool:hover { border-color: var(--accent); background: var(--accent-soft); text-decoration: none; }
+.video-tool__icon { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 9px; background: var(--accent-soft); color: var(--accent-2); font-size: 17px; font-weight: 700; }
+.video-tool__label { font-weight: 600; }
+.cut__tools .btn.is-flash { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }

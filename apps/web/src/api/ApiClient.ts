@@ -14,6 +14,8 @@ import type {
   PublicSettings,
   PromptPreviewRequest,
   PromptPreviewStep,
+  PromptWriteRequest,
+  PromptWriteResult,
   ReplaceTarget,
   SerializedError,
   SettingsPatch,
@@ -298,6 +300,12 @@ export class ApiClient {
     return `${this.base}/locations/${id}/views/${view.id}/image?v=${view.updatedAt}`;
   }
 
+  // ── GPT prompt writer ─────────────────────────────────────────────────
+  /** Turns a rough idea into a full prompt for one prompt box. */
+  async writePrompt(request: PromptWriteRequest, signal?: AbortSignal): Promise<PromptWriteResult> {
+    return this.json<PromptWriteResult>('POST', '/gpt/write', request, signal);
+  }
+
   // ── System ────────────────────────────────────────────────────────────
   async getSettings(): Promise<PublicSettings> {
     return (await this.json<{ settings: PublicSettings }>('GET', '/settings')).settings;
@@ -320,9 +328,10 @@ export class ApiClient {
   }
 
   // ── Transport ─────────────────────────────────────────────────────────
-  private async json<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private async json<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const response = await fetch(`${this.base}${path}`, {
       method,
+      signal,
       headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });

@@ -47,6 +47,7 @@ export function SettingsPage() {
             <Check label="ffmpeg" check={diagnostics.ffmpeg} />
             <Check label="Kling API" check={diagnostics.kling} />
             <Check label="Meshy API" check={diagnostics.meshy} />
+            <Check label="OpenAI API" check={diagnostics.openai} />
             <Check label="Cloud storage" check={diagnostics.storage} />
           </ul>
         ) : (
@@ -96,6 +97,8 @@ function SecretInput({ state, value, onChange, placeholder }: { state: SecretSta
 function ProvidersForm({ settings }: { settings: PublicSettings }) {
   const [klingKey, setKlingKey] = useState('');
   const [meshyKey, setMeshyKey] = useState('');
+  const [openaiKey, setOpenaiKey] = useState('');
+  const [openaiModel, setOpenaiModel] = useState(settings.openai.model);
   const [klingBase, setKlingBase] = useState(settings.kling.baseUrl);
   const [klingPath, setKlingPath] = useState(settings.kling.motionControlPath);
   const [meshyModel, setMeshyModel] = useState(settings.meshy.imageModel);
@@ -108,6 +111,7 @@ function ProvidersForm({ settings }: { settings: PublicSettings }) {
       {
         kling: { ...(klingKey ? { apiKey: klingKey } : {}), baseUrl: klingBase, motionControlPath: klingPath },
         meshy: { ...(meshyKey ? { apiKey: meshyKey } : {}), imageModel: meshyModel },
+        openai: { ...(openaiKey ? { apiKey: openaiKey } : {}), ...(openaiModel.trim() ? { model: openaiModel.trim() } : {}) },
         pipeline: { maxConcurrentJobs: concurrency, encoderWorkers: encoders },
       },
       'Provider settings saved',
@@ -115,6 +119,7 @@ function ProvidersForm({ settings }: { settings: PublicSettings }) {
     if (ok) {
       setKlingKey('');
       setMeshyKey('');
+      setOpenaiKey('');
     }
   };
 
@@ -141,6 +146,12 @@ function ProvidersForm({ settings }: { settings: PublicSettings }) {
               ))}
             </select>
           </Field>
+          <Field label="OpenAI API key (optional)" hint={<>From <a href="https://platform.openai.com/api-keys" target="_blank" rel="noreferrer">platform.openai.com</a>. Powers “Write with GPT”, which turns a rough idea into a full prompt.</>}>
+            <SecretInput state={settings.openai.apiKey} value={openaiKey} onChange={setOpenaiKey} placeholder="sk-…" />
+          </Field>
+          <Field label="OpenAI model" hint="Model used to write prompts (OPENAI_MODEL).">
+            <input value={openaiModel} onChange={(e) => setOpenaiModel(e.target.value)} placeholder="gpt-5.5" />
+          </Field>
           <Field label="Jobs running at once" hint="Jobs start right away and wait on Kling side by side. When Kling is at your plan's parallel-task limit, a job waits for a free slot instead of failing.">
             <input type="number" min={1} max={32} value={concurrency} onChange={(e) => setConcurrency(Number(e.target.value))} />
           </Field>
@@ -157,6 +168,11 @@ function ProvidersForm({ settings }: { settings: PublicSettings }) {
           {settings.meshy.apiKey.isSet && (
             <button type="button" className="btn btn--ghost btn--sm" onClick={() => void save({ meshy: { apiKey: '' } }, 'Meshy key removed')}>
               Remove Meshy key
+            </button>
+          )}
+          {settings.openai.apiKey.isSet && (
+            <button type="button" className="btn btn--ghost btn--sm" onClick={() => void save({ openai: { apiKey: '' } }, 'OpenAI key removed')}>
+              Remove OpenAI key
             </button>
           )}
           <button className="btn btn--primary">Save providers</button>

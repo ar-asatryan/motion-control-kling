@@ -83,7 +83,7 @@ export function App() {
         {route.name === 'studio' && <StudioPage />}
         {route.name === 'jobs' && <JobsPage />}
         {route.name === 'job' && <JobDetailPage key={route.id} id={route.id} />}
-        {route.name === 'cut' && <CutEditorPage key={route.id} id={route.id} />}
+        {route.name === 'cut' && <CutEditorPage key={route.id} id={route.id} tool={route.tool} />}
         {route.name === 'characters' && <CharactersPage />}
         {route.name === 'character' && <CharacterDetailPage key={route.id} id={route.id} />}
         {route.name === 'locations' && <LocationsPage />}

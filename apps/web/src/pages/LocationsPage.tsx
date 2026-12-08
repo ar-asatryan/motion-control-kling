@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import type { LocationSnapshot, Meshy3DModel } from '@vmc/core';
 import { api } from '../api/ApiClient';
+import { GptWriter } from '../components/GptWriter';
 import { Card, EmptyState, Field, Icon, Segmented, Spinner } from '../components/ui';
 import { LOCATION_IDEAS, SOURCE_LABEL } from '../locations';
 import { store, useAppStore } from '../state/AppStore';
@@ -190,6 +191,18 @@ function LocationCreator() {
         >
           <textarea value={prompt} onChange={(e) => setPrompt(e.target.value.slice(0, MAX_PROMPT))} rows={3} placeholder={LOCATION_IDEAS[0]!.text} />
         </Field>
+      )}
+      {mode === 'text' && (
+        <GptWriter
+          kind="location"
+          value={prompt}
+          onApply={(t) => setPrompt(t.slice(0, MAX_PROMPT))}
+          maxLength={MAX_PROMPT}
+          context={{ name: name.trim() || undefined }}
+          onName={(n) => {
+            if (!name.trim()) setName(n.slice(0, 80));
+          }}
+        />
       )}
 
       {notAPlace && (

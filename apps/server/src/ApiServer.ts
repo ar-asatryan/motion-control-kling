@@ -8,6 +8,7 @@ import fastifyStatic from '@fastify/static';
 import { AppError, type MotionControlApp } from '@vmc/core';
 import { registerCharacterRoutes } from './routes/characters.js';
 import { registerEventRoutes } from './routes/events.js';
+import { registerGptRoutes } from './routes/gpt.js';
 import { registerJobRoutes } from './routes/jobs.js';
 import { registerLocationRoutes } from './routes/locations.js';
 import { registerSystemRoutes } from './routes/system.js';
@@ -96,6 +97,7 @@ export class ApiServer {
         registerJobRoutes(api, this.app);
         registerCharacterRoutes(api, this.app);
         registerLocationRoutes(api, this.app);
+        registerGptRoutes(api, this.app);
         registerEventRoutes(api, this.app);
       },
       { prefix: '/api' },

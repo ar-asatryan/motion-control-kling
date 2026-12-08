@@ -28,7 +28,7 @@ import { Timeline, type Selection } from '../editor/Timeline';
 import { usePlayer } from '../editor/usePlayer';
 import { Drafts } from '../state/drafts';
 import { store, useAppStore } from '../state/AppStore';
-import { href, navigate } from '../state/router';
+import { href, navigate, type CutTool } from '../state/router';
 
 interface History {
   past: Project[];
@@ -66,7 +66,7 @@ function restore(id: string, fallback: () => Project): { session: Session; dropp
   return { session: { history: { past: [], present, future: [] }, uploads: new Map() }, dropped };
 }
 
-export function CutEditorPage({ id }: { id: string }) {
+export function CutEditorPage({ id, tool }: { id: string; tool?: CutTool }) {
   const job = useAppStore((s) => s.jobs.find((j) => j.id === id));
   const loaded = useAppStore((s) => s.loaded);
   if (!job) {
@@ -81,10 +81,10 @@ export function CutEditorPage({ id }: { id: string }) {
       </div>
     );
   }
-  return <Editor id={id} />;
+  return <Editor id={id} tool={tool} />;
 }
 
-function Editor({ id }: { id: string }) {
+function Editor({ id, tool }: { id: string; tool?: CutTool }) {
   const job = useAppStore((s) => s.jobs.find((j) => j.id === id))!;
   const jobs = useAppStore((s) => s.jobs);
   const [{ session, dropped }] = useState(() => restore(id, () => initialProject(job)));
@@ -98,6 +98,8 @@ function Editor({ id }: { id: string }) {
   const [exporting, setExporting] = useState<number | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const musicInput = useRef<HTMLInputElement>(null);
+  const inspector = useRef<HTMLElement>(null);
+  const [flash, setFlash] = useState<'music' | 'import'>();
 
   useEffect(() => {
     if (dropped) store.toast('info', `${dropped} file${dropped === 1 ? '' : 's'} added from your computer ${dropped === 1 ? 'was' : 'were'} left out of the restored timeline; add ${dropped === 1 ? 'it' : 'them'} again.`);
@@ -213,6 +215,39 @@ function Editor({ id }: { id: string }) {
     setSelection({ kind: 'text', id: t.id });
   };
 
+  // Opened from a tool tile: get that tool ready, once.
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!tool || opened.current) return;
+    opened.current = true;
+    window.history.replaceState(null, '', href({ name: 'cut', id }));
+    const clip = current?.clip ?? project.clips[0]!;
+    const section: Partial<Record<CutTool, string>> = { speed: 'Speed', filters: 'Filters', adjust: 'Adjust', fade: 'Fade' };
+    if (tool === 'text') return addText();
+    if (tool === 'music') {
+      setFlash('music');
+      store.toast('info', 'Click “Add music” and choose a song or any audio file');
+      return;
+    }
+    if (tool === 'frame') {
+      setSelection(null);
+      store.toast('info', 'Pick the frame shape and framing on the right; zoom and mirror are on each clip');
+      return;
+    }
+    setSelection({ kind: 'clip', id: clip.id });
+    if (tool === 'trim') store.toast('info', 'Drag a clip’s edges to trim it, press S to split at the playhead, drag clips to reorder');
+    const heading = section[tool];
+    if (heading) {
+      requestAnimationFrame(() => {
+        const panel = inspector.current;
+        const h = [...(panel?.querySelectorAll('h5') ?? [])].find((e) => e.textContent === heading);
+        // Scroll only the panel, so the editor itself stays in place.
+        if (panel && h) panel.scrollTo({ top: panel.scrollTop + h.getBoundingClientRect().top - panel.getBoundingClientRect().top - 8, behavior: 'smooth' });
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tool]);
+
   const importFiles = (files: FileList | null, as: 'clip' | 'music') => {
     for (const file of Array.from(files ?? [])) {
       const key = newId('u');
@@ -323,7 +358,7 @@ function Editor({ id }: { id: string }) {
           <div className="cut__tools">
             <button className="btn btn--sm" onClick={() => fileInput.current?.click()}>{Icon.upload} Import video</button>
             <button className="btn btn--sm" onClick={addText}>T&nbsp; Add text</button>
-            <button className="btn btn--sm" onClick={() => musicInput.current?.click()}>♪ Add music</button>
+            <button className={`btn btn--sm ${flash === 'music' ? 'is-flash' : ''}`} onClick={() => (setFlash(undefined), musicInput.current?.click())}>♪ Add music</button>
             <input ref={fileInput} type="file" accept="video/*" multiple hidden onChange={(e) => (importFiles(e.target.files, 'clip'), (e.target.value = ''))} />
             <input ref={musicInput} type="file" accept="audio/*,video/*" hidden onChange={(e) => (importFiles(e.target.files, 'music'), (e.target.value = ''))} />
           </div>
@@ -346,7 +381,7 @@ function Editor({ id }: { id: string }) {
 
         <Preview player={player} project={project} frame={frame} selection={selection} onSelect={setSelection} onChange={commit} urlOf={urlOf} />
 
-        <aside className="cut__inspector">
+        <aside className="cut__inspector" ref={inspector}>
           {selectedClip ? (
             <ClipInspector
               clip={selectedClip}
